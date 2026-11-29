@@ -7,7 +7,5 @@ BOOL CCBridgeSlackAdapterRunning(void);
 NSDictionary<NSString *, NSString *> *CCBridgeSlackTestConnection(NSURLSession *http, NSDictionary *original,
     NSString *appToken, NSString *botToken, NSString *channel);
 
-enum { CCBridgeSlackKeychainAccessRequired = 77 };
-
 // Foreground Socket Mode adapter, also used as the desktop app's child process.
 int CCBridgeRunSlack(NSArray<NSString *> *arguments);

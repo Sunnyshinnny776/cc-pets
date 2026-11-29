@@ -167,21 +167,19 @@ if find "${PROJECT_DIR}/.build/release" \
 fi
 print "空素材目录构建测试通过"
 
-# main.m 拆成多个模块后，package.json 的 files 若仍只列 main.m，发布包会缺源文件、
-# 用户安装时 build.sh 直接失败。本地开发从工作树构建，看不出这个问题。
-# --ignore-scripts 是必须的：prepack 就是 npm test，否则会递归调用自己。
+# npm 包直接安装预构建产物，必须含签名资源，且不能走源码构建分支。
 NPM_CACHE_TMP="$(mktemp -d /tmp/cc-pets-npm-cache-test.XXXXXX)"
 PACK_LIST="$(cd "${PROJECT_DIR}" && env npm_config_cache="${NPM_CACHE_TMP}" \
   npm pack --dry-run --json --ignore-scripts 2>/dev/null)"
-for source_file in "${PET_SOURCES[@]}"; do
-  relative="${source_file#${PROJECT_DIR}/}"
-  if ! print -r -- "${PACK_LIST}" | grep -Fq "\"${relative}\""; then
-    print -u2 "发布包缺少源文件 ${relative}；检查 package.json 的 files 字段"
-    exit 1
-  fi
-done
-# 构建期资源同理：build.sh 会从 Resources/ 拷贝，漏进 files 白名单的话本地构建照样绿，
-# 用户 npm install 时才在 cp 那一步炸掉。files 是逐个文件列的，新加资源极易漏。
+print -r -- "${PACK_LIST}" | node -e '
+  const [pkg] = Object.values(JSON.parse(require("fs").readFileSync(0, "utf8")));
+  const files = new Set(pkg.files.map(f => f.path));
+  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh"]) {
+    if (!files.has(path)) throw Error("Missing from npm package: " + path);
+  }
+  if (files.has("Sources/CCPets/App/main.m")) throw Error("npm package would compile on install");
+  if (files.has(".build/release/cc-pets")) throw Error("npm package includes a development build");
+'
 for resource_file in "${PROJECT_DIR}"/Resources/*(N.) "${PROJECT_DIR}"/Resources/*.lproj/*(N.); do
   relative="${resource_file#${PROJECT_DIR}/}"
   if ! print -r -- "${PACK_LIST}" | grep -Fq "\"${relative}\""; then
@@ -189,7 +187,7 @@ for resource_file in "${PROJECT_DIR}"/Resources/*(N.) "${PROJECT_DIR}"/Resources
     exit 1
   fi
 done
-print "发布包源文件完整性测试通过"
+print "发布包运行文件完整性测试通过"
 "${PROJECT_DIR}/scripts/build.sh"
 [[ -x "${PROJECT_DIR}/.build/release/cc-pets" ]]
 [[ -x "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/MacOS/cc-pets" ]]

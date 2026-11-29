@@ -130,7 +130,14 @@ NSString *CCBridgeSlackReadToken(NSString *path, NSDictionary *config, NSString 
     NSString *token = status == errSecSuccess ? TokenForVersion(data, config[@"credential_versions"][key]) : nil;
     if (!token && error) {
         if (status == errSecSuccess) status = errSecDecode;
-        NSString *reason = status == errSecItemNotFound ? L(@"Enter the token again.") : KeychainError(status);
+        NSString *reason;
+        if (status == errSecItemNotFound) {
+            reason = L(@"Enter the token again.");
+        } else if (status == errSecAuthFailed || status == errSecInteractionNotAllowed || status == errSecUserCanceled) {
+            reason = L(@"Unable to read the Slack token from Keychain. Click Test connection and save to retry.");
+        } else {
+            reason = KeychainError(status);
+        }
         *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:@{NSLocalizedDescriptionKey: reason}];
     }
     return token;

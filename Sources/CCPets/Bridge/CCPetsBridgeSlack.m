@@ -880,13 +880,9 @@ int CCBridgeRunSlack(NSArray<NSString *> *arguments) {
         adapter.appToken = managed ? nil : CCPetsEnvironmentValue(@"SLACK_APP_TOKEN");
         adapter.botToken = managed ? nil : CCPetsEnvironmentValue(@"SLACK_BOT_TOKEN");
         if (!adapter.appToken.length || !adapter.botToken.length) {
-            BOOL silent = DisableAdapterKeychainUI();
-            if (silent && !adapter.appToken.length) adapter.appToken = CCBridgeSlackReadToken(path, config, @"app_token", &error);
-            if (silent && !error && !adapter.botToken.length) adapter.botToken = CCBridgeSlackReadToken(path, config, @"bot_token", &error);
-            if (!silent || error.code == errSecInteractionNotAllowed || error.code == errSecAuthFailed || error.code == errSecUserCanceled) {
-                SlackStartupError(L(@"Keychain access needed. Click Test connection and save in Remote Connections."));
-                return CCBridgeSlackKeychainAccessRequired;
-            }
+            if (!DisableAdapterKeychainUI()) return SlackStartupError(L(@"Keychain is unavailable."));
+            if (!adapter.appToken.length) adapter.appToken = CCBridgeSlackReadToken(path, config, @"app_token", &error);
+            if (!error && !adapter.botToken.length) adapter.botToken = CCBridgeSlackReadToken(path, config, @"bot_token", &error);
             if (error) return SlackStartupError(error.localizedDescription);
         }
         if (![adapter.appToken hasPrefix:@"xapp-"] || ![adapter.botToken hasPrefix:@"xoxb-"]) {

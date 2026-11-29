@@ -4,8 +4,27 @@ set -eu
 SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
 source "${PROJECT_DIR}/scripts/i18n.zsh"
+# Registry packages already contain the two signed executables. Every build/repair
+# entry point comes through here, including installs with skipped lifecycle scripts.
+if [[ ! -f "${PROJECT_DIR}/Sources/CCPets/App/main.m" ]]; then
+  runtime="${PROJECT_DIR}/.build/release"
+  packed="${PROJECT_DIR}/.build/npm-runtime"
+  if [[ ! -d "$runtime" && -d "$packed" ]]; then
+    # Expose the runtime at the existing hook path only after verification.
+    # A concurrent first launch may already have completed the same rename.
+    if /bin/zsh "${SCRIPT_DIR}/verify-release.zsh" "$packed" && mv "$packed" "$runtime"; then
+      exit 0
+    fi
+  fi
+  exec /bin/zsh "${SCRIPT_DIR}/verify-release.zsh" "$runtime"
+fi
 source "${PROJECT_DIR}/scripts/compile-cached.zsh"
 BUILD_DIR="${PROJECT_DIR}/.build/release"
+ARCH_FLAGS=()
+if [[ "${1:-}" == --universal ]]; then
+  BUILD_DIR="${2:?missing release staging directory}"
+  ARCH_FLAGS=(-arch arm64 -arch x86_64)
+fi
 CACHE_DIR="${PROJECT_DIR}/.build/clang-cache"
 APP_DIR="${BUILD_DIR}/CC Pets.app"
 APP_MACOS_DIR="${APP_DIR}/Contents/MacOS"
@@ -33,6 +52,7 @@ if (( ${#SOURCES[@]} == 0 )); then
 fi
 
 CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
+  "${ARCH_FLAGS[@]}" \
   -fobjc-arc \
   -fmodules-cache-path="${CACHE_DIR}" \
   -mmacosx-version-min=13.0 \

@@ -35,6 +35,14 @@ to bypass the cache and compile with the original clang command. This does not r
 or write this cache. The existing `cc-pets clean` command removes these artifacts
 along with the application's other caches.
 
+## Signing the npm release
+
+The release Mac needs the `CC Pets Release` identity and its private key in Keychain. The public certificate fingerprint in `release-signing.sha1` pins the identity used by both the app and CLI. Keep a password-protected backup of the identity. Changing this fingerprint is a signing identity migration and may prompt users to authorize their existing Slack tokens again.
+
+Run `npm pack` in a source checkout. Its prepack step runs the tests, builds arm64 and x86_64 binaries in a clean directory, signs both entry points, verifies the signatures and records checksums in the package. The installer verifies these bytes before using the runtime. Use the resulting tarball for distribution. Source checkouts continue to use local development signatures.
+
+To test an upgrade, install two successive signed tarballs into the same npm prefix. Authorize the two Slack Keychain items on the first install, then check that the second install reconnects and can test the saved settings without another prompt. A self-signed release can still trigger a Gatekeeper warning.
+
 ## Branch and release policy
 
 Develop, test, and prepare preview releases on `publish`. Preview releases must be

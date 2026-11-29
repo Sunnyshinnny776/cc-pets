@@ -167,20 +167,15 @@
     }
     if (self.slackConfigRevision != revision && ![self.slackConfigRevision isEqual:revision]) {
         self.slackConfigRevision = revision;
-        // A successful explicit save can authorize the same two items without changing their values.
-        if (self.managedSlackTask && !self.managedSlackTask.running) {
-            self.managedSlackTask = nil;
-            self.slackRetryAt = 0;
-        }
+        self.slackRetryAt = 0;
         NSDictionary *slack = revision ? CCBridgeSlackLoadConfiguration(CCBridgeSlackConfigPath()) : nil;
         if (slack != self.slackConfiguration && ![slack isEqual:self.slackConfiguration]) {
             self.slackConfiguration = slack;
             self.slackAutoStart = CCBridgeSlackAutoStartEnabled(slack);
-            self.slackRetryAt = 0;
             [self stopManagedSlackAdapter];
         }
     }
-    if (self.managedSlackTask.running || self.managedSlackTask.terminationStatus == CCBridgeSlackKeychainAccessRequired) return;
+    if (self.managedSlackTask.running) return;
     self.managedSlackTask = nil;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!self.slackAutoStart || now < self.slackRetryAt) return;

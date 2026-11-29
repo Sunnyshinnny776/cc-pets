@@ -61,7 +61,7 @@ See the [changelog](./CHANGELOG.md) and [release notes](./docs/release-notes-v2.
   its `cc-pets` commands, hooks and CC Bridge run natively
 - A configured copy of Codex, Claude Code, or Antigravity CLI (`agy`)
 - zsh
-- Xcode Command Line Tools (`xcode-select --install`)
+- For builds from source, Xcode Command Line Tools (`xcode-select --install`)
 
 ## Installation
 
@@ -78,7 +78,7 @@ agy
 ```
 
 The `--allow-scripts=cc-pets` option allows recent npm versions to run the
-package's `postinstall`. That step builds the native app, installs the supported hook
+package's `postinstall`. That step verifies the publisher-signed universal app and CLI, installs the supported hook
 integrations, configures shell shims, and installs `~/Applications/CC Pets.app`.
 If npm installed the package without running its scripts, initialize it manually:
 
@@ -230,7 +230,7 @@ and delivery details, and the [unreleased changelog](./CHANGELOG.md#unreleased) 
 ## Commands
 
 ```bash
-cc-pets build                 # Build the native app.
+cc-pets build                 # Verify the packaged runtime, or rebuild a source checkout.
 cc-pets                       # Start independently from a CLI session.
 cc-pets --foreground          # Run in the foreground for debugging.
 cc-pets --version             # Print the installed version.

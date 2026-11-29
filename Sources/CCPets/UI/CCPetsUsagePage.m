@@ -101,7 +101,7 @@ NSArray<NSArray<NSString *> *> *CCPetsUsageMetricItems(NSString *totalTitle, NSD
     unsigned long long background = Count(sum, @"background");
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     if (write > 0) [notes addObject:[NSString stringWithFormat:L(@"Includes %@ cache write"), CCPetsFormatTokens(write)]];
-    if (background > 0) [notes addObject:[NSString stringWithFormat:L(@"Background %@ · breakdown unavailable"), CCPetsFormatTokens(background)]];
+    if (background > 0) [notes addObject:[NSString stringWithFormat:L(@"Background usage %@"), CCPetsFormatTokens(background)]];
     NSString *hit = side > 0 ? [NSString stringWithFormat:L(@"Hit rate %.0f%%"), 100.0 * read / side]
         : L(@"No cache reads yet");
     return @[
@@ -426,9 +426,6 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
 
     NSMutableDictionary *sum = SummedCounts([self.entries valueForKey:@"counts"]);
     [self.form addView:[self kpiStripWithSum:sum rangeDays:rangeDays]];
-    if (Count(sum, @"background") > 0) {
-        [self.form addFootnote:L(@"Background usage is included in the total. Its input, output and cache breakdown is unavailable; the corresponding metrics cover recorded details only.")];
-    }
     [self.form addView:[self chartCardView]];
     if (self.entries.count > 0) [self.form addView:[self modelTable]];
     [self renderChart];
@@ -544,8 +541,7 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
         self.chartHint.stringValue = L(@"Click it again in the legend or the table to go back to all models.");
     } else {
         self.chartTitle.stringValue = metricName;
-        self.chartHint.stringValue = self.entries.count > 1
-            ? L(@"Stacked by model. Click a model below to see only that one.") : @"";
+        self.chartHint.stringValue = @"";
     }
 
     NSMutableArray<NSDictionary *> *series = [NSMutableArray array];
@@ -729,7 +725,7 @@ static const CGFloat ModelShareWidth = 130, ModelNumberWidth = 66, ModelRateWidt
         L(@"Output"), CCPetsFormatTokens(Count(counts, @"output"))];
     if (Count(counts, @"background") > 0) {
         row.toolTip = [row.toolTip stringByAppendingFormat:@"\n%@",
-            [NSString stringWithFormat:L(@"Background %@ · breakdown unavailable"),
+            [NSString stringWithFormat:L(@"Background usage %@"),
                 CCPetsFormatTokens(Count(counts, @"background"))]];
     }
     return row;

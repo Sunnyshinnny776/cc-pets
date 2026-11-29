@@ -21,6 +21,8 @@
 
 ### CC Bridge
 
+- npm 发布包内置使用固定发布证书签名的双架构 App 和 CLI。Slack 钥匙串条目的「始终允许」授权可随同一身份签名的版本延续；从旧临时签名版迁移时，每个令牌可能需要再次确认。
+
 - Antigravity CLI 会话通过 Hooks 和 MCP 互发消息，消息在下一次模型调用时读取。
 - Antigravity App 对话可通过需手动开启的 Sidecar 自动唤醒：`cc-pets bridge configure --agy-app=on`。
 - 新增 `--agy-allow`，设置 Antigravity CLI 中免确认的 Bridge 工具。

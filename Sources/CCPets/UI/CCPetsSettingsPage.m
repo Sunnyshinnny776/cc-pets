@@ -260,7 +260,7 @@ static void RevealFolder(NSString *path) {
 }
 
 - (NSString *)pageSubtitle {
-    return L(@"Add and manage Claude and Codex Homes.");
+    return L(@"Add and manage Agent Homes.");
 }
 
 - (void)loadView {
@@ -404,10 +404,6 @@ static const NSUInteger PetPickerColumns = 4;
 
 - (NSString *)pageTitle {
     return L(@"Pet");
-}
-
-- (NSString *)pageSubtitle {
-    return L(@"Pick the pet that lives on your desktop, its size, how chatty it is and how it reacts when poked.");
 }
 
 - (void)loadView {
@@ -810,16 +806,16 @@ static const NSUInteger PetPickerColumns = 4;
 
 - (void)buildContent {
     [self.form addGroupWithTitle:L(@"Notifications") rows:@[
-        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:L(@"An Agent is stuck on a permission prompt")
+        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:nil
             key:NotificationApprovalKey],
         [self notificationRowWithTitle:L(@"Task failed") subtitle:nil key:NotificationFailureKey],
         [self notificationRowWithTitle:L(@"Task done") subtitle:nil key:NotificationCompletionKey],
-        [self notificationRowWithTitle:L(@"Stalled") subtitle:L(@"The same step has been running too long")
+        [self notificationRowWithTitle:L(@"Stalled") subtitle:nil
             key:NotificationStallKey],
     ] footer:nil];
 
     [self.form addGroupWithTitle:L(@"Desktop Status Card") rows:@[
-        [self switchRowWithTitle:L(@"Show Status Card") subtitle:L(@"The card next to the pet while an Agent is working")
+        [self switchRowWithTitle:L(@"Show Status Card") subtitle:nil
             key:StatusBubbleExpandedKey
             apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateStatusBubbleExpanded:enabled]; }],
         [CCPetsFormBuilder rowWithTitle:L(@"Pet alerts") controls:@[
@@ -1326,8 +1322,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         height.constant = MAX(1, table.providerKeys.count) * table.rowHeight;
         [table setFrameSize:NSMakeSize(table.frame.size.width, height.constant)];
     }];
-    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order")
-        subtitle:L(@"Drag to reorder cards in the hover panel") controls:@[list]];
+    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order") controls:@[list]];
 }
 
 - (void)reloadValues {
@@ -1557,24 +1552,22 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         selected:^id { return CCPetsDisplayMode(); }
         action:^(NSString *value) { [weakSelf.actions updateDisplayMode:value]; }];
     [self.form addGroupWithTitle:L(@"Show In") rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Display")
-            subtitle:L(@"Menu bar only hides the pet, its status card, speech and hover panel; notifications still work")
-            controls:@[displayMode]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Display") controls:@[displayMode]],
         [self switchRowWithTitle:L(@"Quota in Menu Bar")
-            subtitle:L(@"Lowest 5-hour quota left; orange at 20% or below, red at 10%")
+            subtitle:nil
             key:CCPetsMenuBarShowsPercentKey
             apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateMenuBarShowsPercent:enabled]; }],
     ] footer:nil];
 
     [self.form addGroupWithTitle:L(@"Launch Protection") rows:@[
         [self switchRowWithTitle:@"Shadowrocket"
-            subtitle:L(@"Check official Claude and Codex endpoints. Antigravity checks the VPN connection.")
+            subtitle:nil
             key:CCPetsShadowrocketLaunchCheckKey
             apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
                 CCPetsPrefSetBool(CCPetsShadowrocketLaunchCheckKey, enabled);
             }],
         [self switchRowWithTitle:L(@"Strict Routing")
-            subtitle:L(@"When Shadowrocket protection is on, block Claude and Codex if their endpoint cannot be determined.")
+            subtitle:nil
             key:CCPetsLaunchProtectionStrictRoutingKey
             apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
                 CCPetsPrefSetBool(CCPetsLaunchProtectionStrictRoutingKey, enabled);
@@ -1594,7 +1587,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         }
         CCPetsPillButton *pill = [CCPetsPillButton new];
         [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
-        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:@" " controls:@[pill]];
+        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:L(@"API authentication: usage display is fixed to API.") controls:@[pill]];
         NSTextField *detail = [self subtitleLabelInRow:row];
         [self bind:pill to:^(id sender) {
             NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
@@ -1611,9 +1604,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
             pill.title = api ? L(@"API") : L(@"Plan");
             // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
             pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
-            detail.stringValue = !pill.enabled ? L(@"API authentication: usage display is fixed to API.")
-                : (api ? L(@"Token usage: today's new and cached tokens")
-                    : L(@"Plan quota: what's left of the 5-hour and weekly limits"));
+            detail.hidden = pill.enabled;
         }];
         [panelRows addObject:row];
     }
@@ -1640,7 +1631,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
 
     // 终端跳转：一张卡片，行在 refreshIDEIntegration 拿到检测结果后填入。
     [self.form addGroupTitle:L(@"Terminal Jump") note:L(@"Click an agent card to return to its terminal")
-        info:L(@"Terminal, iTerm2 and Ghostty are located by TTY through AppleScript and need CC Pets allowed under System Settings → Privacy & Security → Automation. JetBrains IDEs need the CC Pets Terminal plugin (2026.2 / 2026.3, local Reworked terminal), installed in each IDE separately. VS Code and its forks such as Cursor and Windsurf need the CC Pets Terminal extension, installed in each app separately; remote windows are not supported. Other terminals such as Warp are only brought forward.")];
+        info:L(@"Click the pet’s status bubble to jump to its terminal. Install the required plugin to enable this feature.")];
     NSView *checking = [CCPetsFormBuilder rowWithTitle:L(@"Checking…") controls:@[]];
     self.terminalJumpCard = [self.form addGroupWithTitle:nil rows:@[checking] footer:nil];
     self.terminalJumpSnapshot = nil;
@@ -1655,7 +1646,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
     return path.stringByAbbreviatingWithTildeInPath;
 }
 
-// rowWithTitle:subtitle: 里的说明标签，胶囊切换时要跟着改文字。
+// 仅在用量模式不可切换时显示 API 认证说明。
 - (NSTextField *)subtitleLabelInRow:(NSView *)row {
     NSStackView *stack = (NSStackView *)row;
     NSStackView *titles = (NSStackView *)stack.arrangedSubviews.firstObject;

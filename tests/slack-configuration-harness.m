@@ -324,8 +324,9 @@ int main(void) {
         CheckRemoteForm(path);
         CCBridgeWriteJSON([home stringByAppendingPathComponent:@"bridge-enabled"], @{});
         simulateAdapter = YES;
-        NSCAssert(CCBridgeRunSlack(@[]) == CCBridgeSlackKeychainAccessRequired, @"adapter reports authorization needed");
-        NSCAssert([CCBridgeSlackConnectionDescription() isEqual:L(@"Keychain access needed. Click Test connection and save in Remote Connections.")], @"actionable status");
+        NSCAssert(CCBridgeRunSlack(@[]) == 1, @"credential read failure follows the normal startup error path");
+        NSString *readError = L(@"Unable to read the Slack token from Keychain. Click Test connection and save to retry.");
+        NSCAssert([CCBridgeSlackConnectionDescription() isEqual:readError], @"explains how to retry Keychain access");
         simulateAdapter = NO;
         CCBridgeWriteJSON(path, @{@"slack": @{@"app_token": @"xapp-plaintext"}});
         NSCAssert(!CCBridgeSlackLoadConfiguration(path), @"reject plaintext");

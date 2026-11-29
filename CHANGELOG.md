@@ -22,6 +22,8 @@ truth for the version.
 
 ### CC Bridge
 
+- npm releases include the publisher-signed universal macOS app and CLI. Users who previously granted **Always Allow** to the same signing identity can retain Slack Keychain access across upgrades. Moving from an ad hoc build may prompt once for each existing token.
+
 - Antigravity CLI sessions exchange messages through hooks and MCP; messages are picked up on the next model invocation.
 - Antigravity App conversations can be woken through an opt-in Sidecar: `cc-pets bridge configure --agy-app=on`.
 - Add `--agy-allow` to skip approval for Bridge tools in Antigravity CLI.

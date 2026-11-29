@@ -161,7 +161,7 @@ Claude Code Hook 会合并到 `~/.claude/settings.json`，现有的 `env`、`mod
 以及其他 Hooks 都会保留。额度采集块会注入现有 status line 脚本，但配置中的 `command`
 仍保持原脚本路径，Claude Code 可以继续查找和修改该脚本；脚本输入会同时提供给原状态栏
 和桌宠，原有输出不变。
-通过 npm 安装或升级时会自动重新构建应用、安装或更新两套 Hooks，并配置 shell 集成；如果旧版桌宠正在运行，
+通过 npm 安装或升级时会校验发布者预签名的应用和 CLI、安装或更新两套 Hooks，并配置 shell 集成；如果旧版桌宠正在运行，
 安装器会自动重启桌宠，使新版本生效。`cc-pets install` 用于手动修复或重新初始化。
 
 Antigravity CLI 通过 Gemini 全局 Hooks 接入状态卡、审批提醒、卡住提醒、主菜单与菜单栏展示和系统通知，和 Claude / Codex 一致。
@@ -448,7 +448,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
   CC Bridge 都是原生程序，运行时不依赖 Node
 - 已配置 Codex、Claude Code 或 Antigravity CLI（`agy`）中的至少一种
 - zsh
-- Xcode Command Line Tools，可通过 `xcode-select --install` 安装
+- 从源码构建时需要 Xcode Command Line Tools，可通过 `xcode-select --install` 安装
 
 ## CC Bridge
 
@@ -481,7 +481,7 @@ claude
 agy
 ```
 
-`--allow-scripts=cc-pets` 用于允许新版 npm 执行 CC Pets 的 `postinstall`，完成原生应用构建、
+`--allow-scripts=cc-pets` 用于允许新版 npm 执行 CC Pets 的 `postinstall`，完成预签名程序的完整性校验、
 Hooks、shell 集成和 `~/Applications/CC Pets.app` 的安装。缺少它时安装仍会成功退出，
 但这些步骤一个都不会执行。
 
@@ -523,7 +523,7 @@ npm 12 会把本地目录安装识别为项目范围安装，不接受命令行�
 因此本地源码安装显式跳过生命周期脚本，再通过 `cc-pets install` 执行可重复的初始化流程。
 
 两种方式都会安装 `cc-pets`、`codex-with-pet`、`claude-with-pet` 和 `agy-with-pet`。
-npm 的安装后脚本会自动构建原生应用、安装已发现账号的 Agent Hooks，并在 `~/.cc-pets/shims` 下生成指向包装脚本的
+安装器会安装原生应用和已发现账号的 Agent Hooks，并在 `~/.cc-pets/shims` 下生成指向包装脚本的
 `codex`、`claude` 与 `agy` 软链，再向 `~/.zshrc` 追加带标记的配置，把该目录前置到 `PATH`。
 用 shim 而不是 alias，是因为 alias 名区分大小写而 macOS 文件系统默认不区分：`Claude`、`CODEX` 这类写法
 匹配不到 alias，会直接命中真二进制，桌宠不会被拉起。shim 让任意大小写写法都落到同一个文件上。
@@ -578,7 +578,7 @@ export CLAUDE_REAL_BIN=/absolute/path/to/claude
 ## 命令说明
 
 ```bash
-# 构建原生程序
+# 校验发布包内的签名程序；从源码安装时会重新构建
 cc-pets build
 
 # 独立启动桌宠；独立启动时不会随 CLI 自动退出
