@@ -94,31 +94,31 @@ static id<CCBridgePageActions> Actions(void) { return (id)NSApp.delegate; }
     [self.form.scrollView.contentView scrollToPoint:NSZeroPoint];
 }
 
-- (NSView *)setting:(NSString *)title detail:(NSString *)detail action:(SEL)action tag:(NSInteger)tag {
+- (NSView *)setting:(NSString *)title action:(SEL)action tag:(NSInteger)tag {
     CCPetsSwitch *button = [CCPetsSwitch new];
     button.target = Actions();
     button.action = action;
     [button setAccessibilityLabel:title];
     button.tag = tag;
     [self.settings addObject:button];
-    return [CCPetsFormBuilder rowWithTitle:title subtitle:detail controls:@[button]];
+    return [CCPetsFormBuilder rowWithTitle:title controls:@[button]];
 }
 
 - (void)buildSettings {
     [self.form addGroupWithTitle:L(@"Session Behavior") rows:@[
-        [self setting:L(@"Auto-wake") detail:L(@"Wake idle sessions automatically. When off, messages wait in the inbox until that session's next input, which saves tokens. Codex needs a session restart") action:@selector(toggleBridgeWake:) tag:0],
-        [self setting:L(@"Edit guard") detail:L(@"Pause once with an explanation when editing a file another session reserved; retrying goes through. Codex needs a session restart") action:@selector(toggleBridgeEditGuard:) tag:0],
-        [self setting:L(@"Tab nicknames") detail:L(@"Append Bridge nicknames to terminal tab titles. Restart CLI sessions after turning this on.") action:@selector(toggleBridgeTabTitle:) tag:0]
+        [self setting:L(@"Auto-wake") action:@selector(toggleBridgeWake:) tag:0],
+        [self setting:L(@"Edit guard") action:@selector(toggleBridgeEditGuard:) tag:0],
+        [self setting:L(@"Tab nicknames") action:@selector(toggleBridgeTabTitle:) tag:0]
     ] footer:nil];
     NSArray *names = @[L(@"Read"), L(@"Send"), L(@"Reserve"), L(@"Rename")];
     NSMutableArray *rows = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
-        [rows addObject:[self setting:names[i] detail:nil action:@selector(toggleBridgeApproval:) tag:i+1]];
+        [rows addObject:[self setting:names[i] action:@selector(toggleBridgeApproval:) tag:i+1]];
     }
-    [self.form addGroupWithTitle:L(@"Auto-approve") rows:rows footer:L(@"Each group applies to the integrated Agents. Restart sessions to reload tool permissions")];
+    [self.form addGroupWithTitle:L(@"Auto-approve") rows:rows footer:nil];
     [self.form addGroupWithTitle:L(@"Pet alerts") rows:@[
-        [self setting:L(@"Bridge unread badge") detail:nil action:@selector(toggleBridgeBadge:) tag:0],
-        [self setting:L(@"Bridge message notifications") detail:L(@"Only who sent it to whom, never the message") action:@selector(toggleBridgeNotification:) tag:0]
+        [self setting:L(@"Bridge unread badge") action:@selector(toggleBridgeBadge:) tag:0],
+        [self setting:L(@"Bridge message notifications") action:@selector(toggleBridgeNotification:) tag:0]
     ] footer:nil];
 }
 

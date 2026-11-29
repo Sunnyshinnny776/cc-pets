@@ -197,13 +197,9 @@
 "%lu sessions · %lu reserved" = "%lu 会话 · %lu 预留";
 "Auto-wake" = "自动唤醒";
 "Tab nicknames" = "标签昵称";
-"Append Bridge nicknames to terminal tab titles. Restart CLI sessions after turning this on." = "在终端标签标题末尾追加桥接昵称。开启后，请重启 CLI 会话。";
 "Bridge nicknames in tab titles: {tabTitle}" = "终端标签昵称：{tabTitle}";
-"Wake idle sessions automatically. When off, messages wait in the inbox until that session's next input, which saves tokens. Codex needs a session restart" = "自动唤醒空闲会话。关闭后消息只进信箱，等对方下次收到你的输入时带入，可省 token；Codex 需重启会话生效";
 "Edit guard" = "编辑拦截";
-"Pause once with an explanation when editing a file another session reserved; retrying goes through. Codex needs a session restart" = "编辑他人预留的文件时先暂停一次并说明原因，重试即放行；Codex 需重启会话生效";
 "Auto-approve" = "免审批";
-"Each group applies to the integrated Agents. Restart sessions to reload tool permissions" = "每组对已集成的 Agent 生效。请重启会话以加载工具权限";
 "Read" = "查看类";
 "Send" = "发消息";
 "Reserve" = "文件预留";
@@ -248,7 +244,6 @@
 "Light" = "浅色";
 "Dark" = "深色";
 "Window Appearance" = "窗口外观";
-"Only this window; the pet's panels follow Panel Appearance above" = "只作用于本窗口；桌宠的浮层看上面的「浮层外观」";
 "Help" = "帮助";
 "Check for Updates…" = "检查更新…";
 "About CC Pets" = "关于 CC Pets";
@@ -727,7 +722,6 @@
 "Desktop Status Card" = "桌面状态卡";
 "Bridge unread badge" = "桥接未读角标";
 "Bridge message notifications" = "桥接新消息通知";
-"Only who sent it to whom, never the message" = "只含谁发给谁，不含正文";
 "macOS 26 or later" = "macOS 26 及以上";
 "Works on all macOS versions" = "适用于所有系统";
 "Opaque dark background for better readability" = "不透明深色底，可读性更好";
@@ -782,7 +776,6 @@
 "Daily %@" = "每日%@";
 "Share of Total" = "占总用量";
 "Alerts" = "提醒";
-"When to interrupt you: system notifications, the status card and message badges." = "什么时候打扰你：系统通知、桌面状态卡和消息角标。";
 "The Main menu can't see your terminal's PATH; run cc-pets doctor in a terminal to check the shim order" = "主菜单看不到终端的 PATH，要确认 shim 是否排在最前，请在终端里运行 cc-pets doctor";
 "Multi-Account" = "多账号";
 "Agent profiles" = "Agent 配置";

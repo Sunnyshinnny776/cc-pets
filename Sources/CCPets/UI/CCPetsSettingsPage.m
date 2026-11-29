@@ -801,11 +801,8 @@ static const NSUInteger PetPickerColumns = 4;
     return L(@"Alerts");
 }
 
-- (NSString *)pageSubtitle {
-    return L(@"When to interrupt you: system notifications, the status card and message badges.");
-}
-
 - (void)buildContent {
+    self.form.subtitleLabel.hidden = YES;
     [self.form addGroupWithTitle:L(@"Notifications") rows:@[
         [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:nil
             key:NotificationApprovalKey],
@@ -1542,8 +1539,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         action:^(NSString *value) { CCPetsPrefSetObject(CCPetsMainWindowAppearanceKey, value); }];
     [self.form addGroupWithTitle:nil rows:@[
         [CCPetsFormBuilder rowWithTitle:L(@"Language") controls:@[language]],
-        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance")
-            subtitle:L(@"Only this window; the pet's panels follow Panel Appearance above") controls:@[appearance]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance") controls:@[appearance]],
     ] footer:nil];
 
     // 显示位置：桌宠、菜单栏图标或两者都要。仅菜单栏时状态卡、气泡和悬停面板都不出现。
