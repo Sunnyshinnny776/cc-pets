@@ -413,6 +413,7 @@ static const NSUInteger PetPickerColumns = 4;
     self.petDeleteButtons = [NSMutableDictionary dictionary];
     self.petDeleteItems = [NSMutableDictionary dictionary];
     [super loadView];
+    self.form.subtitleLabel.hidden = YES;
     self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
     self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets")]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
@@ -1587,7 +1588,9 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         }
         CCPetsPillButton *pill = [CCPetsPillButton new];
         [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
-        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:L(@"API authentication: usage display is fixed to API.") controls:@[pill]];
+        NSLayoutConstraint *minimumHeight = nil;
+        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:L(@"API authentication: usage display is fixed to API.")
+            controls:@[pill] minimumHeightConstraint:&minimumHeight];
         NSTextField *detail = [self subtitleLabelInRow:row];
         [self bind:pill to:^(id sender) {
             NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
@@ -1605,6 +1608,7 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
             // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
             pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
             detail.hidden = pill.enabled;
+            minimumHeight.constant = pill.enabled ? 40 : 48;
         }];
         [panelRows addObject:row];
     }

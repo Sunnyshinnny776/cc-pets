@@ -178,6 +178,11 @@ static const CGFloat FormSideInset = 28;
 }
 
 + (NSView *)rowWithTitle:(NSString *)title subtitle:(NSString *)subtitle controls:(NSArray<NSView *> *)controls {
+    return [self rowWithTitle:title subtitle:subtitle controls:controls minimumHeightConstraint:NULL];
+}
+
++ (NSView *)rowWithTitle:(NSString *)title subtitle:(NSString *)subtitle controls:(NSArray<NSView *> *)controls
+        minimumHeightConstraint:(NSLayoutConstraint **)minimumHeight {
     NSTextField *label = CCPetsLabel(title, 13, NSFontWeightRegular, CCPetsInkColor());
     [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
         forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -201,7 +206,9 @@ static const CGFloat FormSideInset = 28;
     row.alignment = NSLayoutAttributeCenterY;
     row.spacing = 8;
     row.edgeInsets = NSEdgeInsetsMake(8, 14, 8, 14);
-    [row.heightAnchor constraintGreaterThanOrEqualToConstant:subtitle.length > 0 ? 48 : 40].active = YES;
+    NSLayoutConstraint *height = [row.heightAnchor constraintGreaterThanOrEqualToConstant:subtitle.length > 0 ? 48 : 40];
+    height.active = YES;
+    if (minimumHeight) *minimumHeight = height;
     return row;
 }
 

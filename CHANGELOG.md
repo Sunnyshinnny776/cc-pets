@@ -22,8 +22,6 @@ truth for the version.
 
 ### CC Bridge
 
-- npm releases include the publisher-signed universal macOS app and CLI. Users who previously granted **Always Allow** to the same signing identity can retain Slack Keychain access across upgrades. Moving from an ad hoc build may prompt once for each existing token.
-
 - Antigravity CLI sessions exchange messages through hooks and MCP; messages are picked up on the next model invocation.
 - Antigravity App conversations can be woken through an opt-in Sidecar: `cc-pets bridge configure --agy-app=on`.
 - Add `--agy-allow` to skip approval for Bridge tools in Antigravity CLI.
@@ -47,6 +45,12 @@ truth for the version.
 - Pair Codex sessions resumed inside the TUI (`/resume`) with their terminal again, including when the TUI starts late, so the status card can focus it. Desktop clients are never paired.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
+
+## [2.6.0-beta.12] - 2026-11-29
+
+- Npm upgrades preserve Slack Keychain access. The universal app and CLI share a pinned signing identity. Migrating from an ad hoc build may prompt once per token.
+- Slack retries credential reads in the background and explains how to retry a failed authorization in Remote Connections.
+- Settings account rows, the usage chart and the Installed Pets header collapse unused space when their descriptions are hidden.
 
 ## [2.6.0-beta.11] - 2026-11-29
 
