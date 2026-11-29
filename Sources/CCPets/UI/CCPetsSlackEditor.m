@@ -4,6 +4,7 @@
 #import "CCPetsFormBuilder.h"
 #import "CCPetsL10n.h"
 #import "CCPetsSlackConfiguration.h"
+#import "CCPetsRemoteService.h"
 #import "CCPetsUIStyle.h"
 
 @interface CCPetsSlackEditor () <NSTextFieldDelegate>
@@ -13,7 +14,7 @@
 @property(nonatomic) NSTextField *status, *feedback, *keychainNotice;
 @property(nonatomic) NSButton *saveButton, *removeButton;
 @property(nonatomic) NSMutableDictionary<NSString *, NSTextField *> *errors;
-@property(nonatomic) NSURLSession *testSession;
+@property(nonatomic) BOOL testInProgress;
 @property(nonatomic) id clickMonitor;
 @property(nonatomic) NSSecureTextField *appToken, *botToken;
 @property(nonatomic) NSTextField *channel, *computer;
@@ -42,7 +43,7 @@ static NSString *Trim(NSTextField *field) {
     if ((self = [super init])) {
         _card = [form addGroupWithTitle:nil rows:@[] footer:nil];
         [form.stack setCustomSpacing:8 afterView:_card];
-        _keychainNotice = CCPetsWrappingLabel(L(@"CC Pets accesses Keychain only to save and retrieve your two Slack connection tokens. If macOS asks, you can allow access once. Always Allow usually lets this app read that token again without asking."),
+        _keychainNotice = CCPetsWrappingLabel(L(@"The CC Pets remote helper (cc-pets-remote) uses Keychain for these two tokens. Choose Always Allow to keep access when an app update includes the same helper."),
             12, NSFontWeightRegular, CCPetsSecondaryInkColor());
         _keychainNotice.translatesAutoresizingMaskIntoConstraints = NO;
         [form.stack addArrangedSubview:_keychainNotice];
@@ -180,11 +181,17 @@ static NSString *Trim(NSTextField *field) {
     [alert beginSheetModalForWindow:self.card.window completionHandler:nil];
 }
 
-- (BOOL)commit:(NSDictionary *)changes app:(NSString *)app bot:(NSString *)bot remove:(BOOL)remove {
-    NSString *error = nil;
-    if (!CCBridgeSlackSaveConfiguration(self.original, changes, app, bot, remove, &error)) {
+- (NSDictionary *)requestForChanges:(NSDictionary *)changes operation:(NSString *)operation {
+    NSMutableDictionary *request = [@{@"operation": operation, @"changes": changes} mutableCopy];
+    if (self.original) request[@"original"] = self.original;
+    return request;
+}
+
+- (BOOL)commit:(NSDictionary *)changes remove:(BOOL)remove {
+    NSDictionary *reply = [CCPetsRemoteService requestForProvider:@"slack" payload:[self requestForChanges:changes operation:remove ? @"remove" : @"toggle"] confirmSave:nil];
+    if (reply[@"error"]) {
         if (remove) [self loadConfiguration];
-        [self showError:error];
+        [self showError:reply[@"error"]];
         return NO;
     }
     [self loadConfiguration];
@@ -206,11 +213,11 @@ static NSString *Trim(NSTextField *field) {
     // Only an explicit test and save may request interactive Keychain access.
     NSMutableDictionary *changes = [self.original mutableCopy] ?: [NSMutableDictionary dictionary];
     changes[@"enabled"] = sender.state == NSControlStateValueOn ? @YES : @NO;
-    if (![self commit:changes app:nil bot:nil remove:NO]) sender.state = [self.original[@"enabled"] boolValue];
+    if (![self commit:changes remove:NO]) sender.state = [self.original[@"enabled"] boolValue];
 }
 
 - (void)save:(id)sender {
-    if (self.testSession) return;
+    if (self.testInProgress) return;
     [self.card.window makeFirstResponder:nil];
     NSString *app = Trim(self.appToken), *bot = Trim(self.botToken);
     NSString *channel = Trim(self.channel), *name = Trim(self.computer);
@@ -234,33 +241,37 @@ static NSString *Trim(NSTextField *field) {
     discovery[@"name"] = name;
     changes[@"discovery"] = discovery;
 
-    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    configuration.timeoutIntervalForResource = 25;
-    configuration.URLCache = nil;
-    NSURLSession *http = [NSURLSession sessionWithConfiguration:configuration];
-    self.testSession = http;
+    NSMutableDictionary *request = [[self requestForChanges:changes operation:@"test-save"] mutableCopy];
+    request[@"app"] = app;
+    request[@"bot"] = bot;
+    self.testInProgress = YES;
     self.keychainNotice.hidden = NO;
     [self.card.superview layoutSubtreeIfNeeded];
     [self.keychainNotice scrollRectToVisible:self.keychainNotice.bounds];
     [self.card.window displayIfNeeded];
     [self setTesting:YES];
     [self showFeedback:L(@"Testing Slack connection…") color:CCPetsSecondaryInkColor()];
-    // The worker owns the bounded probe until it closes the session. Leaving the page drops the save callback.
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDictionary *errors = CCBridgeSlackTestConnection(http, original, app, bot, channel);
-        [http invalidateAndCancel];
+        NSDictionary *reply = [CCPetsRemoteService requestForProvider:@"slack" payload:request confirmSave:^BOOL {
+            __block BOOL open;
+            dispatch_sync(dispatch_get_main_queue(), ^{ open = weakSelf != nil; });
+            return open;
+        }];
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) editor = weakSelf;
-            if (!editor || editor.testSession != http) return;
-            editor.testSession = nil;
+            if (!editor) return;
+            editor.testInProgress = NO;
             [editor setTesting:NO];
-            if (errors.count) { [editor showFieldErrors:errors]; return; }
-            if ([editor commit:changes app:app bot:bot remove:NO]) {
-                [editor showFeedback:L(@"Slack connection test passed. Settings saved.") color:CCPetsStatusColor(CCPetsStatusOK)];
-            } else {
-                [editor showFeedback:L(@"Connection verified, but the settings could not be saved.") color:NSColor.systemRedColor];
+            if (reply[@"fields"]) { [editor showFieldErrors:reply[@"fields"]]; return; }
+            if (reply[@"error"]) {
+                [editor showError:reply[@"error"]];
+                [editor showFeedback:[reply[@"verified"] boolValue] ? L(@"Connection verified, but the settings could not be saved.") : reply[@"error"]
+                    color:NSColor.systemRedColor];
+                return;
             }
+            [editor loadConfiguration];
+            [editor showFeedback:L(@"Slack connection test passed. Settings saved.") color:CCPetsStatusColor(CCPetsStatusOK)];
         });
     });
 }
@@ -275,7 +286,7 @@ static NSString *Trim(NSTextField *field) {
         if (choice != NSAlertSecondButtonReturn) return;
         NSMutableDictionary *changes = [self.original mutableCopy];
         changes[@"enabled"] = @NO;
-        [self commit:changes app:nil bot:nil remove:YES];
+        [self commit:changes remove:YES];
     }];
 }
 @end

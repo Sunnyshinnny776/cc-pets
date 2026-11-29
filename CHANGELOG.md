@@ -46,9 +46,15 @@ truth for the version.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
 
+## [2.6.0-beta.14] - 2026-11-29
+
+- Slack now uses the shared remote helper, `cc-pets-remote`. Ordinary npm upgrades reuse its signed binary and retain Keychain access. Moving to the helper may prompt once per existing token.
+- The foreground CLI sends token overrides over a private pipe after verifying the running helper. The helper uses the host’s selected language and reports storage failures as CLI errors.
+- Source installations keep the matching development helper beside the installed app, so rebuilding the checkout no longer interrupts an earlier installation.
+
 ## [2.6.0-beta.12] - 2026-11-29
 
-- Npm upgrades preserve Slack Keychain access. The universal app and CLI share a pinned signing identity. Migrating from an ad hoc build may prompt once per token.
+- The universal app and CLI in npm packages use a pinned signing identity. On this version, macOS can still request Slack Keychain authorization when an update changes the executable’s code hash.
 - Slack retries credential reads in the background and explains how to retry a failed authorization in Remote Connections.
 - Settings account rows, the usage chart and the Installed Pets header collapse unused space when their descriptions are hidden.
 

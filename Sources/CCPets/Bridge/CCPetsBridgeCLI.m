@@ -1075,7 +1075,7 @@ int CCBridgeCommandMain(NSArray<NSString *> *argv) {
             @"disable": ^int { return DisableCommand(); },
             @"teardown": ^int { return TeardownCommand(); },
             @"status": ^int { return StatusCommand(); },
-            @"slack": ^int { return CCBridgeRunSlack(arguments); },
+            @"slack": ^int { return CCBridgeStartSlackClient(arguments); },
             @"list": ^int { PrintSessions(); return 0; },
             @"send": ^int { return SendCommand(arguments); },
             @"name": ^int { return NameCommand(arguments); },

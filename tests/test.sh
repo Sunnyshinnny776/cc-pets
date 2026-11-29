@@ -190,6 +190,12 @@ done
 print "发布包运行文件完整性测试通过"
 "${PROJECT_DIR}/scripts/build.sh"
 [[ -x "${PROJECT_DIR}/.build/release/cc-pets" ]]
+[[ -x "${PROJECT_DIR}/.build/release/cc-pets-remote" ]]
+"${PROJECT_DIR}/.build/release/cc-pets" bridge slack --help >/dev/null
+if "${PROJECT_DIR}/.build/release/cc-pets-remote" slack connect --help 2>/dev/null; then
+  print -u2 "Slack helper accepted an unrelated parent"
+  exit 1
+fi
 [[ -x "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/MacOS/cc-pets" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Info.plist")" == "CC Pets" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Info.plist")" == "com.universewang.cc-pets" ]]
@@ -232,6 +238,10 @@ APP_INSTALL_TMP="$(mktemp -d /tmp/cc-pets-app-install-test.XXXXXX)"
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" "${PROJECT_DIR}/scripts/install-app.sh" >/dev/null
 INSTALLED_APP="${APP_INSTALL_TMP}/Applications/CC Pets.app"
 [[ -x "${INSTALLED_APP}/Contents/MacOS/cc-pets" ]]
+installed_hash="$(/usr/bin/codesign -dv --verbose=4 "$INSTALLED_APP" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
+installed_pair="${INSTALLED_APP:h}/.cc-pets-remote/$installed_hash"
+[[ -x "$installed_pair/current/cc-pets-remote" ]]
+env -u SLACK_BOT_TOKEN SLACK_APP_TOKEN=fixture "$INSTALLED_APP/Contents/MacOS/cc-pets" bridge slack --help >/dev/null
 [[ -f "${INSTALLED_APP}/Contents/Resources/AppIcon.icns" ]]
 if find "${INSTALLED_APP}/Contents/MacOS" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .; then
   print -u2 "应用可执行目录不应包含精灵图"
@@ -240,7 +250,7 @@ fi
 find "${INSTALLED_APP}/Contents/Resources" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" CC_PETS_SKIP_APP_STOP=1 \
   "${PROJECT_DIR}/scripts/uninstall-app.sh" >/dev/null
-[[ ! -e "${INSTALLED_APP}" ]]
+[[ ! -e "${INSTALLED_APP}" && ! -e "$installed_pair" ]]
 print "用户级应用安装与显式卸载测试通过"
 
 UPDATER_TMP="$(mktemp -d /tmp/cc-pets-updater-test.XXXXXX)"

@@ -32,10 +32,17 @@ unset CC_PETS_RESOURCE_DIR
 identifier=com.universewang.cc-pets
 requirement="identifier \"$identifier\" and certificate leaf = H\"$identity\""
 for target in "$runtime/cc-pets" "$runtime/CC Pets.app"; do
-  /usr/bin/codesign --force --sign "$identity" --identifier "$identifier" -r="designated => $requirement" "$target"
+  /usr/bin/codesign --force --options runtime --entitlements "$root/scripts/release-entitlements.plist" \
+    --sign "$identity" --identifier "$identifier" -r="designated => $requirement" "$target"
   /usr/bin/codesign --verify --strict --all-architectures -R="$requirement" "$target"
 done
-for executable in "$runtime/cc-pets" "$runtime/CC Pets.app/Contents/MacOS/cc-pets"; do
+helper="$runtime/CC Pets.app/Contents/Helpers/cc-pets-remote"
+/usr/bin/codesign --verify --strict --all-architectures -R="identifier \"com.universewang.cc-pets.remote-helper\" and certificate leaf = H\"$identity\"" "$helper"
+# Exercise mutual compatibility with this host before shipping. Help does not
+# start a connection or access Keychain.
+"$runtime/cc-pets" bridge slack --help >/dev/null
+"$runtime/CC Pets.app/Contents/MacOS/cc-pets" bridge slack --help >/dev/null
+for executable in "$runtime/cc-pets" "$runtime/CC Pets.app/Contents/MacOS/cc-pets" "$helper"; do
   architectures=( $(/usr/bin/lipo -archs "$executable") )
   if [[ ${architectures[(Ie)arm64]} == 0 || ${architectures[(Ie)x86_64]} == 0 ]]; then
     print -u2 "Incomplete universal binary: $executable (${architectures[*]})"

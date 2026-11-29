@@ -23,6 +23,17 @@ cleanup() {
 trap cleanup EXIT
 
 /usr/bin/ditto "${SOURCE_APP}" "${STAGING_APP}"
+# The source-built helper pins the already signed app, so it lives beside
+# that sealed bundle. Install its own pair before making the app visible.
+if [[ ! -f "${STAGING_APP}/Contents/Helpers/cc-pets-remote" ]]; then
+  hash="$(/usr/bin/codesign -dv --verbose=4 "$STAGING_APP" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
+  [[ "$hash" =~ '^[[:xdigit:]]{40}$' ]] || exit 1
+  pair=".cc-pets-remote/$hash"
+  source "$SCRIPT_DIR/remote-dev-pair.zsh"
+  cc_pets_install_dev_pair "${SOURCE_APP:h}/$pair/current" "$STAGING_DIR/$pair"
+  env -u SLACK_APP_TOKEN -u SLACK_BOT_TOKEN "$STAGING_APP/Contents/MacOS/cc-pets" bridge slack --help >/dev/null
+  cc_pets_install_dev_pair "$STAGING_DIR/$pair/current" "$APPLICATIONS_DIR/$pair"
+fi
 if [[ -e "${TARGET_APP}" ]]; then
   mv "${TARGET_APP}" "${BACKUP_APP}"
 fi

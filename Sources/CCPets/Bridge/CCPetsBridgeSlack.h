@@ -8,4 +8,7 @@ NSDictionary<NSString *, NSString *> *CCBridgeSlackTestConnection(NSURLSession *
     NSString *appToken, NSString *botToken, NSString *channel);
 
 // Foreground Socket Mode adapter, also used as the desktop app's child process.
-int CCBridgeRunSlack(NSArray<NSString *> *arguments);
+int CCBridgeRunSlack(NSArray<NSString *> *arguments, NSDictionary<NSString *, NSString *> *overrides);
+
+int CCBridgeStartSlackClient(NSArray<NSString *> *arguments);
+NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSave)(void));

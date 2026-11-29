@@ -1124,6 +1124,7 @@
 "Connecting…" = "正在连接…";
 "Usage: cc-pets bridge slack [config.json] (tokens in Keychain or SLACK_APP_TOKEN and SLACK_BOT_TOKEN)" = "用法：cc-pets bridge slack [config.json]（令牌来自钥匙串或 SLACK_APP_TOKEN 和 SLACK_BOT_TOKEN）";
 "Configure both Slack tokens in Bridge → Remote Connections." = "请在「桥接 → 远程连接」中配置两个 Slack 令牌。";
+"The remote connection helper is unavailable. Reinstall CC Pets and try again." = "无法启动远程连接程序，请重新安装 CC Pets 后重试。";
 "Keychain is unavailable." = "无法访问钥匙串。";
 "Unable to read the Slack token from Keychain. Click Test connection and save to retry." = "无法从钥匙串读取 Slack 令牌，请点击「测试连接并保存」重试。";
 "Check the discovery channel, computer name and bot addresses. Each bot must have a unique name and channel/bot pair." = "请检查发现频道、电脑名称和机器人地址。机器人名称和频道内的 Bot ID 必须唯一。";
@@ -1165,4 +1166,4 @@
 "Testing Slack connection…" = "正在测试 Slack 连接…";
 "Slack connection test passed. Settings saved." = "Slack 连接测试通过，设置已保存。";
 "Connection verified, but the settings could not be saved." = "连接测试通过，设置保存失败。";
-"CC Pets accesses Keychain only to save and retrieve your two Slack connection tokens. If macOS asks, you can allow access once. Always Allow usually lets this app read that token again without asking." = "CC Pets 访问钥匙串仅用于保存和读取这两个 Slack 连接令牌。macOS 询问时，你可以选择「允许一次」。选择「始终允许」后，本应用再次读取该令牌时通常无需确认。";
+"The CC Pets remote helper (cc-pets-remote) uses Keychain for these two tokens. Choose Always Allow to keep access when an app update includes the same helper." = "远程连接程序 cc-pets-remote 会通过钥匙串保存和读取这两个令牌。选择「始终允许」后，复用同一连接程序的桌宠更新可沿用授权。";

@@ -12,8 +12,6 @@
 #import <IOKit/IOMessage.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <unistd.h>
-#import <fcntl.h>
-#import <sys/file.h>
 #import <errno.h>
 
 static BOOL Matches(id value, NSString *pattern) {
@@ -37,20 +35,6 @@ static void SetSlackStatus(NSString *state, NSString *detail) {
         CCBridgeWriteJSON([CCBridgeStateDirectory() stringByAppendingPathComponent:@"slack-status.json"],
             @{@"state": state, @"pid": @(getpid()), @"detail": detail ?: @""});
     } @catch (NSException *exception) { Report(exception.reason); }
-}
-
-NSString *CCBridgeSlackConnectionDescription(void) {
-    NSDictionary *record = Object(CCBridgeReadJSON([CCBridgeStateDirectory() stringByAppendingPathComponent:@"slack-status.json"]));
-    BOOL running = CCBridgeSlackAdapterRunning();
-    if ([record[@"state"] isEqual:@"error"]) return record[@"detail"];
-    if (!running) return L(@"Waiting to connect");
-    NSString *owner = [NSString stringWithContentsOfFile:[CCBridgeStateDirectory() stringByAppendingPathComponent:@"locks/slack-adapter.pid"]
-        encoding:NSUTF8StringEncoding error:nil];
-    if (owner.intValue == [record[@"pid"] intValue]) {
-        if ([record[@"state"] isEqual:@"connected"]) return [record[@"detail"] length] ? record[@"detail"] : L(@"Connected");
-        if ([record[@"state"] isEqual:@"reconnecting"]) return L(@"Reconnecting…");
-    }
-    return L(@"Connecting…");
 }
 
 static int SlackStartupError(NSString *reason) {
@@ -126,16 +110,6 @@ static NSString *SlackRosterRow(NSDictionary *session) {
         provider = [provider stringByAppendingFormat:@" (%@)", account];
     }
     return [NSString stringWithFormat:@"%@  ·  %@  ·  %@", parts[2], provider, parts[1]];
-}
-
-BOOL CCBridgeSlackAdapterRunning(void) {
-    // The foreground and managed paths share the store's exclusive lock.
-    NSString *guard = [CCBridgeStateDirectory() stringByAppendingPathComponent:@"locks/slack-adapter.pid.lock"];
-    int fd = open(guard.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return NO;
-    BOOL held = flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
-    close(fd);
-    return held;
 }
 
 // Successful posts and accepted inbound messages both leave a thread address on
@@ -306,6 +280,33 @@ NSDictionary<NSString *, NSString *> *CCBridgeSlackTestConnection(NSURLSession *
     NSData *data = frame.type == NSURLSessionWebSocketMessageTypeData ? frame.data : [frame.string dataUsingEncoding:NSUTF8StringEncoding];
     if (![Parse(data)[@"type"] isEqual:@"hello"]) return @{@"app_token": L(@"Slack did not complete the Socket Mode handshake.")};
     return nil;
+}
+
+NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSave)(void)) {
+    NSString *op = request[@"operation"];
+    NSDictionary *changes = Object(request[@"changes"]);
+    NSDictionary *original = Object(request[@"original"]);
+    BOOL test = [op isEqual:@"test-save"], remove = [op isEqual:@"remove"];
+    if (!changes || (request[@"original"] && !original) || (!test && !remove && ![op isEqual:@"toggle"]))
+        return @{@"error": @"Invalid Slack helper request."};
+    NSString *app = test ? request[@"app"] : nil, *bot = test ? request[@"bot"] : nil;
+    if (test) {
+        NSString *channel = Object(changes[@"discovery"])[@"channel"];
+        if (![app isKindOfClass:NSString.class] || ![bot isKindOfClass:NSString.class] || !CCBridgeSlackValidChannel(channel))
+            return @{@"error": @"Invalid Slack connection test."};
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.timeoutIntervalForResource = 25;
+        configuration.URLCache = nil;
+        NSURLSession *http = [NSURLSession sessionWithConfiguration:configuration];
+        NSDictionary *fields = CCBridgeSlackTestConnection(http, original, app, bot, channel);
+        [http invalidateAndCancel];
+        if (fields.count) return @{@"fields": fields};
+        if (!confirmSave || !confirmSave()) return @{@"cancelled": @YES};
+    }
+    NSString *error = nil;
+    if (!CCBridgeSlackSaveConfiguration(original, changes, app, bot, remove, &error))
+        return @{@"error": error ?: L(@"Keychain is unavailable."), @"verified": @(test)};
+    return @{@"ok": @YES};
 }
 
 @implementation CCBridgeSlackAdapter
@@ -845,7 +846,7 @@ static BOOL DisableAdapterKeychainUI(void) {
     return status == errSecSuccess;
 }
 
-int CCBridgeRunSlack(NSArray<NSString *> *arguments) {
+int CCBridgeRunSlack(NSArray<NSString *> *arguments, NSDictionary<NSString *, NSString *> *overrides) {
     if (arguments.count > 1 || [arguments.firstObject isEqual:@"--help"]) {
         CCPetsPrintLine(stderr, L(@"Usage: cc-pets bridge slack [config.json] (tokens in Keychain or SLACK_APP_TOKEN and SLACK_BOT_TOKEN)"));
         return arguments.count > 1 ? 2 : 0;
@@ -877,8 +878,8 @@ int CCBridgeRunSlack(NSArray<NSString *> *arguments) {
     @try {
         SetSlackStatus(@"connecting", nil);
         NSError *error = nil;
-        adapter.appToken = managed ? nil : CCPetsEnvironmentValue(@"SLACK_APP_TOKEN");
-        adapter.botToken = managed ? nil : CCPetsEnvironmentValue(@"SLACK_BOT_TOKEN");
+        adapter.appToken = managed ? nil : overrides[@"app"];
+        adapter.botToken = managed ? nil : overrides[@"bot"];
         if (!adapter.appToken.length || !adapter.botToken.length) {
             if (!DisableAdapterKeychainUI()) return SlackStartupError(L(@"Keychain is unavailable."));
             if (!adapter.appToken.length) adapter.appToken = CCBridgeSlackReadToken(path, config, @"app_token", &error);

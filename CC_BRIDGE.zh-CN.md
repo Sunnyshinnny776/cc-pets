@@ -92,7 +92,7 @@ Agent 会调用这些 MCP 工具：
 2. 让对端 agent 接受 Bridge bot 的频道 @ 提及，并用 `thread_ts` 在原消息下回复。记录频道 ID 和**对端**的两个 ID。消息事件中的 `bot_id` 识别发送方，bot 的成员 ID（`user_id`）用于 @ 提及。管理对端 App 的人也可以从该 bot 的 `auth.test` 结果获取两个 ID。[Slack 机器人消息](https://docs.slack.dev/reference/events/message/bot_message/) · [auth.test](https://docs.slack.dev/reference/methods/auth.test/)
 3. 打开 **主菜单 → 桥接 → 远程连接**，输入本机 Slack App 的 App-Level Token 和 Bot Token。在 Slack 配置卡中填写共用频道 ID 和本机名称。点击「测试连接并保存」会验证 Bot 身份、频道读取权限和 Socket Mode 握手。通过后再保存设置。启用 Slack 连接后，在页头启用 CC Bridge。
 
-首次保存或更新 Token 时，页面会说明钥匙串的用途。两个令牌分别保存在当前用户的 macOS 钥匙串中，更换 Token 会更新原条目。选择「始终允许」后，同一应用通常可以直接读取已授权的条目。桌宠在后台静默读取凭据，读取失败时会自动重试。桌宠自动重载已保存的设置；关闭 Slack 连接会保留凭据。旧版的 `bridge-slack.json` 已停用，升级后首次使用远程连接时需要重新配置。
+首次保存或更新 Token 时，页面会说明钥匙串的用途。两个令牌分别保存在当前用户的 macOS 钥匙串中，更换 Token 会更新原条目。系统询问时，可选择「始终允许」授权连接程序再次读取该条目。桌宠和 CLI 共用独立签名的远程连接程序 `cc-pets-remote`。Slack 连接启动时读取两项令牌。首次迁移或更新连接程序自身时，每项已有凭据可能需要确认一次。普通 npm 升级复用同一份连接程序。连接程序在后台静默读取凭据，读取失败时桌宠会自动重试。桌宠自动重载已保存的设置；关闭 Slack 连接会保留凭据。旧版的 `bridge-slack.json` 已停用，升级后首次使用远程连接时需要重新配置。
 
 手动运行 `cc-pets bridge slack [config.json]` 时，前台适配器也能读取钥匙串。临时调试可用 `SLACK_APP_TOKEN` 和 `SLACK_BOT_TOKEN` 分别覆盖对应令牌。桌宠与前台命令共用单实例锁。
 

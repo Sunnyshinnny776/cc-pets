@@ -1111,6 +1111,11 @@ BOOL CCBridgeArgumentsMatchProvider(NSString *provider, NSArray<NSString *> *arg
     NSString *executable = arguments.firstObject ?: @"";
     NSString *second = arguments.count > 1 ? arguments[1] : @"";
     if ([provider isEqual:CCBridgeSlackProvider]) {
+        if ([executable.lastPathComponent isEqual:@"cc-pets-remote"]) {
+            if (![second isEqual:@"slack"] || arguments.count < 3) return NO;
+            return [arguments[2] isEqual:@"connect"] || [arguments[2] isEqual:@"connect-with-overrides"];
+        }
+        if ([executable.lastPathComponent isEqual:@"cc-pets-slack"]) return [second isEqual:@"connect"];
         return [executable.lastPathComponent isEqual:@"cc-pets"] && [second isEqual:@"bridge"] &&
             arguments.count > 2 && [arguments[2] isEqual:@"slack"];
     }

@@ -20,10 +20,39 @@ if [[ ! -f "${PROJECT_DIR}/Sources/CCPets/App/main.m" ]]; then
 fi
 source "${PROJECT_DIR}/scripts/compile-cached.zsh"
 BUILD_DIR="${PROJECT_DIR}/.build/release"
-ARCH_FLAGS=()
+REMOTE_FLAGS=()
 if [[ "${1:-}" == --universal ]]; then
   BUILD_DIR="${2:?missing release staging directory}"
-  ARCH_FLAGS=(-arch arm64 -arch x86_64)
+  helper_asset="${PROJECT_DIR}/Resources/RemoteHelper/cc-pets-remote"
+  helper_hash="$(<"${helper_asset:h}/sha256")"
+  /usr/bin/shasum -a 256 --check --status <<< "$helper_hash  $helper_asset"
+  child_hashes=()
+  for arch in arm64 x86_64; do
+    cdhash="$(/usr/bin/codesign -d --arch "$arch" --verbose=4 "$helper_asset" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
+    [[ "$cdhash" =~ '^[[:xdigit:]]{40}$' ]] || exit 1
+    child_hashes+=("cdhash H\"$cdhash\"")
+  done
+  child_requirement="${(j: or :)child_hashes}"
+  REMOTE_FLAGS=(-arch arm64 -arch x86_64 "-DCC_PETS_REMOTE_RELEASE_HASH=\"$helper_hash\""
+    "-DCC_PETS_REMOTE_CHILD_REQUIREMENT=\"${child_requirement//\"/\\\"}\"")
+else
+  # The helper can only pin the hosts after they are signed. A local build
+  # key lets those hosts authenticate the resulting helper pin in return.
+  key_dir="$PROJECT_DIR/.build/remote-dev-signing"
+  mkdir -p -m 700 "$key_dir"
+  dev_key="$key_dir/key.pem"
+  if [[ ! -s "$dev_key" ]]; then
+    (
+      umask 077
+      scratch="$(mktemp -d "$key_dir/.new.XXXXXX")"
+      trap 'rm -rf -- "$scratch"' EXIT
+      /usr/bin/openssl ecparam -name prime256v1 -genkey -noout -out "$scratch/key.pem"
+      ln "$scratch/key.pem" "$dev_key" || [[ -s "$dev_key" ]]
+    )
+  fi
+  dev_public="$(set -o pipefail; /usr/bin/openssl ec -in "$dev_key" -pubout -outform DER 2>/dev/null | tail -c 65 | /usr/bin/base64)"
+  [[ ${#dev_public} == 88 ]] || exit 1
+  REMOTE_FLAGS=("-DCC_PETS_REMOTE_DEV_PUBLIC_KEY=\"$dev_public\"")
 fi
 CACHE_DIR="${PROJECT_DIR}/.build/clang-cache"
 APP_DIR="${BUILD_DIR}/CC Pets.app"
@@ -44,6 +73,9 @@ fi
 # 源码按模块分子目录存放：递归收集 .m 和 .c，并把每个含头文件的目录加进 -I，
 # 这样 #import "CCPetsXxx.h" 不用写相对路径，文件挪目录也不用改这里。
 SOURCES=("${PROJECT_DIR}"/Sources/CCPets/**/*.(m|c)(N))
+# The host only reads non-secret configuration and connection status.
+SOURCES=("${(@)SOURCES:#*/CCPetsBridgeSlack.m}")
+SOURCES=("${(@)SOURCES:#*/CCPetsBridgeSlackFiles.m}")
 HEADERS=("${PROJECT_DIR}"/Sources/CCPets/**/*.h(N))
 INCLUDE_FLAGS=(-I${^${(u)HEADERS:h}})
 if (( ${#SOURCES[@]} == 0 )); then
@@ -52,7 +84,7 @@ if (( ${#SOURCES[@]} == 0 )); then
 fi
 
 CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
-  "${ARCH_FLAGS[@]}" \
+  -DCC_PETS_SLACK_CLIENT_ONLY=1 "${REMOTE_FLAGS[@]}" \
   -fobjc-arc \
   -fmodules-cache-path="${CACHE_DIR}" \
   -mmacosx-version-min=13.0 \
@@ -118,8 +150,15 @@ for LOCALIZATION in ${(u)LOCALIZATIONS}; do
   /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations: string ${LOCALIZATION}" \
     "${APP_DIR}/Contents/Info.plist"
 done
+if [[ "${1:-}" == --universal ]]; then
+  mkdir -p "${APP_DIR}/Contents/Helpers"
+  /usr/bin/ditto "$helper_asset" "${APP_DIR}/Contents/Helpers/cc-pets-remote"
+fi
 /usr/bin/codesign --force --sign - "${APP_DIR}" >/dev/null
 /usr/bin/codesign --verify --strict "${APP_DIR}"
+if [[ "${1:-}" != --universal ]]; then
+  /bin/zsh "${SCRIPT_DIR}/build-remote-helper.zsh" --development "${BUILD_DIR}/cc-pets-remote"
+fi
 # 磁盘签名可验证不等于能执行；被系统以 SIGKILL 拒绝时不能仍然报告构建成功。
 BUILT_VERSION="$("${BUILD_DIR}/cc-pets" --version)" || {
   print -u2 -- '[build] cc-pets could not execute --version after signing.'

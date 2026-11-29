@@ -80,6 +80,8 @@ BOOL CCBridgeSlackAutoStartEnabled(NSDictionary *config) {
     return [config[@"enabled"] boolValue] && [config[@"app_token"] length] && [config[@"bot_token"] length];
 }
 
+#ifndef CC_PETS_SLACK_CLIENT_ONLY
+// Credential operations are linked into the helper and its tests only.
 static NSMutableDictionary *CredentialQuery(NSString *path, NSString *key, NSString *identifier) {
     NSURL *directory = [NSURL fileURLWithPath:path].URLByDeletingLastPathComponent;
     NSString *canonicalPath = [directory.URLByStandardizingPath.URLByResolvingSymlinksInPath.path stringByAppendingPathComponent:path.lastPathComponent];
@@ -258,3 +260,4 @@ BOOL CCBridgeSlackSaveConfiguration(NSDictionary *original, NSDictionary *change
     }
     return committed;
 }
+#endif

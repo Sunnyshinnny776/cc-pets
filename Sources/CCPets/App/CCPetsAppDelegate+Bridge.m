@@ -1,4 +1,5 @@
 // CC Bridge 开关、消息角标与菜单。
+#import "CCPetsRemoteService.h"
 #import "CCPetsAppDelegate+Private.h"
 #import "CCPetsBridgeStore.h"
 #import "CCPetsBridgeSlack.h"
@@ -182,14 +183,12 @@
     self.slackRetryAt = now + 30;
     if (CCBridgeSlackAdapterRunning()) return;
 
-    NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:CCPetsExecutablePath()];
-    task.arguments = @[@"bridge", @"slack", @"--managed"];
+    NSTask *task = [CCPetsRemoteService adapterTaskForProvider:@"slack" arguments:@[@"--managed"]];
+    if (!task) { NSLog(@"CC Pets remote helper unavailable"); return; }
     task.standardInput = [NSPipe pipe];
-    NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    NSMutableDictionary *environment = [task.environment mutableCopy];
     NSString *path = CCBridgeCLILocator()[@"path"];
     if (path.length) environment[@"PATH"] = path;
-    [environment removeObjectsForKeys:@[@"SLACK_APP_TOKEN", @"SLACK_BOT_TOKEN"]];
     task.environment = environment;
     NSError *error = nil;
     if ([task launchAndReturnError:&error]) self.managedSlackTask = task;
