@@ -48,7 +48,7 @@
 - (void)removeAgentProfile:(NSMenuItem *)sender;
 @end
 
-// 设置拆成三页，共用这个基类：控件状态一律现读 defaults；收到 CCPetsPreferencesDidChangeNotification
+// 设置页面共用这个基类：控件状态一律现读 defaults；收到 CCPetsPreferencesDidChangeNotification
 // （比如在右键菜单里改了）就整体重读一遍，两边始终一致。
 @interface CCPetsSettingsPageBase : NSViewController
 @end
@@ -57,7 +57,7 @@
 @interface CCPetsPetPage : CCPetsSettingsPageBase
 @end
 
-// 多账号：添加和管理 Claude / Codex Home，复用原有集成操作。
+// 多账号：管理 Agent Home、各账号的悬停面板显示模式与额度卡片顺序。
 @interface CCPetsAccountsPage : CCPetsSettingsPageBase
 @end
 
@@ -66,6 +66,6 @@
 @end
 
 // 通用：语言、主窗口外观（跟随系统 / 浅色 / 深色）、显示位置（桌宠 / 菜单栏）、浮层外观（主题、玻璃压暗）、
-// 悬停面板显示什么、数据文件夹。
+// 系统状态、数据文件夹。
 @interface CCPetsGeneralPage : CCPetsSettingsPageBase
 @end

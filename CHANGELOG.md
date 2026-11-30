@@ -18,7 +18,7 @@ truth for the version.
 - Count Antigravity CLI and App tokens from their local transcripts, with separate filters on the Usage page. The hover panel's daily and 7-day summaries list them as Antigravity CLI and Antigravity App.
 - Read Antigravity subscription quota through `agy -p /usage --output-format json`, once per signed-in account. API-key mode shows local usage.
 - Show Antigravity in the hover panel with its own color, logo and display mode.
-- Add Settings → Hover Panel → Quota Card Order: drag to reorder the provider cards in the hover panel.
+- Drag providers under Multi-Account → Hover Panel → Quota Card Order to reorder the cards in the hover panel.
 
 ### CC Bridge
 
@@ -45,6 +45,11 @@ truth for the version.
 - Pair Codex sessions resumed inside the TUI (`/resume`) with their terminal again, including when the TUI starts late, so the status card can focus it. Desktop clients are never paired.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
+
+## [2.6.0-beta.15] - 2026-11-30
+
+- The Multi-Account page now holds the hover panel’s per-account usage display modes and quota card order.
+- System Status now sits below Language and Window Appearance in Settings.
 
 ## [2.6.0-beta.14] - 2026-11-29
 

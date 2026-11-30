@@ -379,10 +379,10 @@ cc-pets open general       # also: pet, accounts, alerts, diagnostics
   model, and hover a bar for that day's numbers. Everything is counted from local session
   logs; nothing is sent anywhere. A per-day archive keeps history after Claude Code prunes
   old transcripts.
-- **Multi-Account** — add Claude, Codex, or Antigravity CLI Homes, view paths and integration status, and manage repairs, names, relocation and removal of custom Home integrations.
-- **Pet / Alerts / Settings** — every pet setting, split into three short pages (Pet:
-  picker, deletion of unselected custom pets with confirmation, size, chatter, click reactions and Codex import; Alerts: notifications, the status
-  card and system status; Settings: language, display location, panel appearance, the hover panel's quota card order and the pet sprites folder), plus finer controls such as the click-reaction thresholds and a
+- **Multi-Account** — add Claude, Codex, or Antigravity CLI Homes, view paths and integration status, and manage repairs, names, relocation and removal of custom Home integrations. Under **Hover Panel**, choose each account’s usage display mode and reorder quota cards.
+- **Pet / Alerts / Settings** — pet preferences grouped by purpose (Pet:
+  picker, deletion of unselected custom pets with confirmation, size, chatter, click reactions and Codex import; Alerts: notifications and the status
+  card; Settings: language, window appearance, system status, display location, panel appearance and the pet sprites folder), plus finer controls such as the click-reaction thresholds and a
   continuous glass dimming slider (the menu keeps its four presets). Changes apply to the
   desktop pet immediately, and changes made in the menu show up here. The right-click menu keeps only the everyday items: Pets, Pet Size,
   Show Status Card, Usage Display and Panel Theme.
@@ -522,8 +522,8 @@ override these with `CC_PETS_CODEX_HOME` and `CC_PETS_CLAUDE_CONFIG_DIR`.
 Antigravity CLI reads local transcripts from `~/.gemini/antigravity-cli/brain`, or from the registered
 CLI Home. Antigravity App reads the separate transcript folder at `~/.gemini/antigravity/brain`.
 CC Pets displays the two sets of Token and request counts separately. The hover panel also shows
-Antigravity alongside Codex and Claude, with its display mode under Hover Panel in Settings. Drag the
-providers under **Settings → Hover Panel → Quota Card Order** to change the card order. CC Pets reads subscription quota
+Antigravity alongside Codex and Claude, with its display mode under Hover Panel in Multi-Account. Drag the
+providers under **Multi-Account → Hover Panel → Quota Card Order** to change the card order. CC Pets reads subscription quota
 for each signed-in account through `agy -p /usage --output-format json` and displays the available
 five-hour and weekly windows once per account. API-key mode displays local usage.
 
