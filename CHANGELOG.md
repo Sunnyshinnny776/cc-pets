@@ -46,6 +46,12 @@ truth for the version.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
 
+## [2.6.0-beta.16] - 2026-12-02
+
+- Resume a Codex conversation from another directory and click its status card to return to the terminal where you resumed it. The Bridge tab nickname follows the conversation.
+- Codex can now identify the active terminal when you switch conversations with `/resume`, `/new`, or `/fork`, even with multiple terminals open.
+- When two Claude Code or Antigravity CLI terminals open the same conversation, late background events from the previous terminal no longer take over the card or clear the active Bridge registration.
+
 ## [2.6.0-beta.15] - 2026-11-30
 
 - The Multi-Account page now holds the hover panel’s per-account usage display modes and quota card order.

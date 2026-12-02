@@ -272,6 +272,7 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 - (void)refreshBridgeBadge;
 - (NSString *)bridgeSessionIdForRecord:(NSDictionary *)record;
 - (NSDictionary *)bridgeSessionEntryForRecord:(NSDictionary *)record;
+- (NSDictionary *)focusTargetForRecord:(NSDictionary *)record;
 - (NSDictionary *)terminalTargetForBridgeSession:(NSString *)sessionId;
 - (void)focusBridgeSession:(NSMenuItem *)sender;
 - (void)addBridgeItemsToMenu:(NSMenu *)menu deliveries:(NSArray<NSDictionary *> *)deliveries

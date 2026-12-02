@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { createInterface } from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -421,6 +422,75 @@ function claimInboxQuietly() {
   const result = runCli(["send", target.name, "再来一条"], { agent: claudeAgent });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /循环/);
+}
+
+// An overlapping --resume replaces the owner. A late Stop or SessionEnd from the
+// older terminal must preserve the new registration, title and undelivered inbox.
+{
+  const session = "overlapping-claude-resume";
+  const options = store.readBridgeOptions();
+  store.setBridgeEnabled(true, { ...options, tabTitle: true });
+  const oldToken = crypto.randomUUID(), newToken = crypto.randomUUID();
+  const older = fakeAgent("claude");
+  const newer = fakeAgent("claude");
+  const fire = (client, event, tty) => runCli(["hook"], {
+    input: JSON.stringify({ hook_event_name: event, session_id: session, cwd }),
+    agent: `Claude:${client.pid}`,
+    extraEnv: { CC_BRIDGE_HOOK: "Claude", CC_PETS_TERMINAL_TTY: tty,
+      CC_PETS_BRIDGE_TITLE_TOKEN: client === older ? oldToken : newToken }
+  });
+  fire(older, "SessionStart", "ttys041");
+  fire(newer, "UserPromptSubmit", "ttys042");
+  const message = { id: store.newMessageId(), to: { session }, body: "pending", status: "pending" };
+  store.enqueueInbox(message);
+  fire(older, "Stop", "ttys041");
+  fire(older, "SessionEnd", "ttys041");
+  assert.equal(store.readSession(session).pid, newer.pid);
+  assert.equal(store.readSession(session).tty, "ttys042");
+  assert.equal(store.readSession(session).status, "busy");
+  assert.equal(store.readSession(session).terminal.bridgeTitleToken, newToken);
+  assert.equal(readJson(path.join(store.bridgeDirectory(), "terminal-titles", newToken + ".json")).session, session);
+  assert.equal(store.pendingCount(session), 1);
+  fire(newer, "SessionEnd", "ttys042");
+  assert.equal(store.readSession(session), null);
+  store.setBridgeEnabled(true, options);
+}
+
+// Keep two real agy-named parents alive so ancestor detection and late hooks run as in two terminals.
+{
+  const session = "overlapping-agy-resume";
+  const start = (tty) => {
+    const payload = JSON.stringify({ conversationId: session, cwd, fullyIdle: true });
+    const child = spawn("/bin/sh", ["-c",
+      'while IFS= read -r event; do printf %s "$1" | "$2" --agy-hook "$event"; done',
+      "agy", payload, binary], {
+      argv0: path.join(root, "fake", "agy"), env: { ...env, CC_PETS_TERMINAL_TTY: tty },
+      stdio: ["pipe", "pipe", "inherit"]
+    });
+    children.push(child);
+    const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    return { child, async fire(event) {
+      child.stdin.write(event + "\n");
+      const reply = await replies.next();
+      assert.equal(reply.done, false);
+      return JSON.parse(reply.value);
+    } };
+  };
+  const first = start("ttys051");
+  await first.fire("SessionStart");
+  const second = start("ttys052");
+  await second.fire("SessionStart");
+  await second.fire("PreInvocation");
+  await first.fire("Stop");
+  await first.fire("PreInvocation");
+  assert.equal(store.readSession(session).hostPid, second.child.pid);
+  assert.equal(store.readSession(session).tty, "ttys052");
+  assert.equal(store.readSession(session).status, "busy");
+  await first.fire("SessionStart");
+  await second.fire("Stop");
+  assert.equal(store.readSession(session).hostPid, first.child.pid);
+  first.child.stdin.end();
+  second.child.stdin.end();
 }
 
 // 16. SessionEnd：移出注册表，信箱里未投递的消息标记 undeliverable。

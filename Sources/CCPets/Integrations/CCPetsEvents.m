@@ -1,5 +1,6 @@
 #import "CCPetsL10n.h"
 #import "CCPetsEvents.h"
+#import "CCPetsProcessIdentity.h"
 #import "CCPetsPaths.h"
 #import "CCPetsTerminalFocus.h"
 #import <sys/stat.h>
@@ -224,7 +225,7 @@ BOOL HookValueIndicatesFailure(id value) {
     return HookValueIndicatesFailureAtDepth(value, 0);
 }
 
-int RecordHookEvent(void) {
+int RecordHookEvent(NSNumber *clientPID) {
     NSData *input = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
     NSDictionary *payload = input.length > 0 ? [NSJSONSerialization JSONObjectWithData:input options:0 error:nil] : nil;
     if (![payload isKindOfClass:NSDictionary.class]) return EXIT_SUCCESS;
@@ -232,6 +233,7 @@ int RecordHookEvent(void) {
     if (![event isKindOfClass:NSString.class] || event.length == 0) return EXIT_SUCCESS;
     NSString *provider = ProviderFromEnvironment();
     NSDictionary *terminal = TerminalFocusTargetForHook(payload, provider);
+    if ([terminal[@"deferredSessionEnd"] boolValue]) return EXIT_SUCCESS;
     BOOL lifecycle = [event isEqualToString:@"SessionStart"] || [event isEqualToString:@"SessionEnd"];
     // 桌面会话不经过 CLI 包装器，必须记录生命周期，但消费端不播报任务完成。
     // Codex 的结束事件即使缺少回跳目标也要保留，以 session_id 清理记录。
@@ -252,6 +254,10 @@ int RecordHookEvent(void) {
         @"state": autoReview ? @"auto_review" : NormalizedStateForEvent(event, failed),
         @"timestamp": @([NSDate.date timeIntervalSince1970])
     } mutableCopy];
+    if (clientPID) {
+        record[@"clientPid"] = clientPID;
+        record[@"clientStartedAt"] = @(CCPetsProcessStartedAt(clientPID.intValue));
+    }
     if (session.length > 0) record[@"session"] = session;
     NSString *cwd = SanitizedWorkingDirectory(payload[@"cwd"]);
     if (cwd.length > 0) record[@"cwd"] = cwd;

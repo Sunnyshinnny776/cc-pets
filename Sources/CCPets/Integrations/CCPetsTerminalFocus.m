@@ -1,10 +1,12 @@
 #import "CCPetsTerminalFocus.h"
 #import "CCPetsEvents.h"
 #import "CCPetsPaths.h"
+#import "CCPetsProcessIdentity.h"
 #import "CCPetsIDEIntegration.h"
 #import "CCPetsVSCodeIntegration.h"
 #import <fcntl.h>
 #import <limits.h>
+#import <float.h>
 #import <sys/file.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
@@ -345,19 +347,12 @@ static const NSUInteger CodexLaunchThreadLimit = 32;
 static const NSTimeInterval CodexClientReadyWindow = 1.0;
 static const NSTimeInterval CodexResumeClientReadyAfterConnection = 5.0;
 
-static NSTimeInterval ProcessStartTime(pid_t pid) {
-    struct kinfo_proc info;
-    if (!ProcessInfoForPID(pid, &info)) return 0;
-    struct timeval start = info.kp_proc.p_starttime;
-    return start.tv_sec + start.tv_usec / 1e6;
-}
-
 // pid 会被复用，只看 kill(pid, 0) 可能把登记套到一个毫不相干的新进程上。启动时刻对得上才算同一个。
 static BOOL CodexLaunchIsAlive(NSDictionary *entry) {
     pid_t pid = (pid_t)[entry[@"pid"] intValue];
     if (pid <= 1) return NO;
-    NSTimeInterval started = ProcessStartTime(pid);
-    return started > 0 && fabs(started - [entry[@"processStartedAt"] doubleValue]) < 1.0;
+    NSTimeInterval started = CCPetsProcessStartedAt(pid);
+    return started > 0 && started == [entry[@"processStartedAt"] doubleValue];
 }
 
 static int LockCodexLaunchRegistry(void) {
@@ -395,15 +390,34 @@ static NSMutableDictionary<NSString *, NSDictionary *> *LoadLiveCodexLaunches(vo
 }
 
 static NSDictionary *CodexLaunchTarget(NSDictionary *launch) {
-    id terminal = launch[@"terminal"];
-    return [terminal isKindOfClass:NSDictionary.class] ? terminal : @{};
+    NSMutableDictionary *target = [launch[@"terminal"] mutableCopy];
+    if (!target.count) return @{};
+    target[@"clientPid"] = launch[@"pid"];
+    target[@"clientStartedAt"] = launch[@"processStartedAt"];
+    return target;
 }
 
-BOOL CodexHasTerminalTitleLaunch(NSString *cwd) {
-    if (!cwd.isAbsolutePath) return NO;
-    NSString *directory = cwd.stringByStandardizingPath;
+static NSString *CodexPairingHome(void) {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *home = env[@"CC_PETS_PROFILE_HOME"];
+    if (!home.isAbsolutePath) home = env[@"CODEX_HOME"];
+    if (!home.isAbsolutePath) home = DefaultCodexHomeDirectory();
+    return home.stringByStandardizingPath.stringByResolvingSymlinksInPath;
+}
+
+static BOOL LaunchUsesHome(NSDictionary *entry, NSString *home) {
+    return !entry[@"home"] || [entry[@"home"] isEqual:home];
+}
+
+// 无 home 的旧登记可以由本账号日志中的真实 PID 认领。只有默认账号兼容旧目录和缓存。
+static BOOL LaunchHasKnownHome(NSDictionary *launch, NSString *home) {
+    return launch[@"home"] || [home isEqual:DefaultCodexHomeDirectory().stringByResolvingSymlinksInPath];
+}
+
+BOOL CodexHasTerminalTitleLaunch(void) {
+    NSString *home = CodexPairingHome();
     for (NSDictionary *launch in LoadLiveCodexLaunches().allValues) {
-        if ([launch[@"cwd"] isEqual:directory] && CodexLaunchTarget(launch)[@"bridgeTitleToken"]) return YES;
+        if (LaunchUsesHome(launch, home) && CodexLaunchTarget(launch)[@"bridgeTitleToken"]) return YES;
     }
     return NO;
 }
@@ -418,7 +432,7 @@ static void SaveCodexLaunches(NSDictionary *launches) {
 
 BOOL RegisterCodexLaunchForProcess(pid_t pid, NSString *cwd, NSDictionary *terminal,
     NSTimeInterval launchedAt) {
-    NSTimeInterval processStartedAt = ProcessStartTime(pid);
+    NSTimeInterval processStartedAt = CCPetsProcessStartedAt(pid);
     if (processStartedAt <= 0 || cwd.length == 0 || terminal.count == 0) return NO;
     int lock = LockCodexLaunchRegistry();
     if (lock < 0) return NO;
@@ -427,6 +441,7 @@ BOOL RegisterCodexLaunchForProcess(pid_t pid, NSString *cwd, NSDictionary *termi
         @"pid": @(pid),
         @"processStartedAt": @(processStartedAt),
         @"launchedAt": @(launchedAt),
+        @"home": (NSProcessInfo.processInfo.environment[@"CODEX_HOME"] ?: DefaultCodexHomeDirectory()).stringByStandardizingPath.stringByResolvingSymlinksInPath,
         @"cwd": cwd.stringByStandardizingPath,
         @"terminal": terminal,
         @"threads": @[]
@@ -559,21 +574,24 @@ static NSString *RegisteredCodexLaunchForClient(const char *process, NSDictionar
     return nil;
 }
 
-static NSString *ReadyCodexLaunch(NSDictionary<NSString *, NSDictionary *> *launches,
-    NSArray<NSString *> *candidates, NSNumber *referenceAt, NSTimeInterval readyAfter, NSString *codexHome) {
+static NSString *CodexLaunchNearLogEvent(NSDictionary<NSString *, NSDictionary *> *launches,
+    NSArray<NSString *> *candidates, NSNumber *referenceAt, NSTimeInterval before, NSTimeInterval after, NSString *codexHome, BOOL configLoad, BOOL *ambiguous) {
     if (candidates.count == 0 || referenceAt.doubleValue <= 0) return nil;
     sqlite3 *database = OpenCodexLogs(codexHome);
     if (!database) return nil;
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 0.15;
     sqlite3_progress_handler(database, 1000, CodexLogQueryExpired, &deadline);
     sqlite3_stmt *statement = NULL;
-    const char *query = "SELECT ts, ts_nanos, process_uuid FROM logs "
+    const char *query = configLoad
+        ? "SELECT ts, ts_nanos, process_uuid FROM logs WHERE ts BETWEEN ? AND ? "
+          "AND target = 'codex_config::loader::layer_io' LIMIT 128"
+        : "SELECT ts, ts_nanos, process_uuid FROM logs "
         "WHERE ts BETWEEN ? AND ? AND target = 'codex_tui::app::startup' "
         "AND feedback_log_body LIKE 'tui startup initial frame scheduled%' LIMIT 128";
     NSMutableSet<NSString *> *matches = [NSMutableSet set];
     BOOL complete = NO;
-    NSTimeInterval earliestReadyAt = referenceAt.doubleValue - CodexClientReadyWindow;
-    NSTimeInterval latestReadyAt = referenceAt.doubleValue + readyAfter;
+    NSTimeInterval earliestReadyAt = referenceAt.doubleValue - before;
+    NSTimeInterval latestReadyAt = referenceAt.doubleValue + after;
     if (sqlite3_prepare_v2(database, query, -1, &statement, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(statement, 1, (sqlite3_int64)floor(earliestReadyAt));
         sqlite3_bind_int64(statement, 2, (sqlite3_int64)ceil(latestReadyAt));
@@ -591,6 +609,7 @@ static NSString *ReadyCodexLaunch(NSDictionary<NSString *, NSDictionary *> *laun
     }
     if (statement) sqlite3_finalize(statement);
     sqlite3_close(database);
+    if (ambiguous) *ambiguous = !complete || matches.count > 1;
     return complete && matches.count == 1 ? matches.anyObject : nil;
 }
 
@@ -598,7 +617,7 @@ static NSString *ReadyCodexLaunch(NSDictionary<NSString *, NSDictionary *> *laun
 // 会话创建时刻也远早于 TUI 就绪。共享后台的日志记着是哪条 codex-tui 连接发起了 thread/resume；
 // 同一后台进程里这条连接最早的日志可能比 TUI 首帧早几秒，用它作为匹配首帧的时间基准。
 // 桌面端连接的 client_name 不是 codex-tui，不会被配到终端上。
-static NSNumber *CodexResumeClientConnectedAt(NSString *thread, NSTimeInterval earliest, NSString *codexHome) {
+static NSNumber *CodexThreadClientConnectedAt(NSString *thread, NSTimeInterval earliest, NSString *codexHome, double *requestAt, BOOL *otherClient) {
     if (thread.length == 0 || !(earliest > 0)) return nil;
     sqlite3 *database = OpenCodexLogs(codexHome);
     if (!database) return nil;
@@ -608,8 +627,11 @@ static NSNumber *CodexResumeClientConnectedAt(NSString *thread, NSTimeInterval e
     double resumedAt = 0;
     NSString *process = nil, *connection = nil;
     const char *resumeQuery = "SELECT ts, ts_nanos, process_uuid, feedback_log_body FROM logs "
-        "WHERE thread_id = ? AND feedback_log_body LIKE '%rpc.method=\"thread/resume\"%' "
-        "AND feedback_log_body LIKE '%app_server.client_name=\"codex-tui\"%' "
+        "WHERE thread_id = ? AND ((feedback_log_body LIKE '%rpc.method=\"thread/resume\"%' "
+        "OR feedback_log_body LIKE '%rpc.method=\"thread/start\"%' OR feedback_log_body LIKE '%rpc.method=\"thread/fork\"%') "
+        "AND feedback_log_body LIKE '%app_server.client_name=%' "
+        "OR (target = 'codex_app_server::request_processors::thread_lifecycle' "
+        "AND feedback_log_body LIKE 'composing running thread resume response thread_id=%')) "
         "ORDER BY ts DESC, ts_nanos DESC LIMIT 1";
     if (sqlite3_prepare_v2(database, resumeQuery, -1, &statement, NULL) == SQLITE_OK) {
         sqlite3_bind_text(statement, 1, thread.UTF8String, -1, SQLITE_TRANSIENT);
@@ -623,7 +645,10 @@ static NSNumber *CodexResumeClientConnectedAt(NSString *thread, NSTimeInterval e
                 @"app_server\\.connection_id=([0-9]{1,9})[ }]" options:0 error:nil];
             NSTextCheckingResult *match = text ? [pattern firstMatchInString:text options:0
                 range:NSMakeRange(0, text.length)] : nil;
-            if (match) connection = [text substringWithRange:[match rangeAtIndex:1]];
+            *otherClient = [text containsString:@"app_server.client_name="] &&
+                ![text containsString:@"app_server.client_name=\"codex-tui\""];
+            if (match && !*otherClient) connection = [text substringWithRange:[match rangeAtIndex:1]];
+            *requestAt = resumedAt;
         }
     }
     if (statement) sqlite3_finalize(statement);
@@ -651,73 +676,174 @@ static NSNumber *CodexResumeClientConnectedAt(NSString *thread, NSTimeInterval e
     return connectedAt;
 }
 
-// 显式 resume 优先按会话 ID；新会话用客户端就绪证据。多个同目录客户端时不能用
-// “最新未绑定的进程”兜底：网络启动延迟和首次发消息的顺序都可能与启动顺序不同。
-static NSString *ChooseCodexLaunch(NSDictionary<NSString *, NSDictionary *> *launches,
-    NSString *cwd, NSNumber *createdAt, NSString *thread, NSString *codexHome) {
-    NSMutableArray<NSString *> *sameDirectory = [NSMutableArray array];
-    NSMutableArray<NSString *> *resumed = [NSMutableArray array];
-    for (NSString *key in launches) {
-        NSDictionary *entry = launches[key];
-        if (![entry[@"cwd"] isEqualToString:cwd]) continue;
-        [sameDirectory addObject:key];
-        NSArray *arguments = ProcessArguments([entry[@"pid"] intValue]);
-        NSUInteger resume = [arguments indexOfObject:@"resume"];
-        if (resume != NSNotFound && resume + 1 < arguments.count && [arguments[resume + 1] isEqual:thread]) {
-            [resumed addObject:key];
-        }
-    }
-    if (resumed.count > 0) return resumed.count == 1 ? resumed.firstObject : nil;
-    NSString *ready = ReadyCodexLaunch(launches, sameDirectory, createdAt, CodexClientReadyWindow, codexHome);
-    if (ready) return ready;
-    NSTimeInterval earliest = 0;
-    for (NSString *key in sameDirectory) {
-        NSTimeInterval launchedAt = [launches[key][@"launchedAt"] doubleValue];
-        if (launchedAt > 0 && (earliest == 0 || launchedAt < earliest)) earliest = launchedAt;
-    }
-    NSNumber *connectedAt = CodexResumeClientConnectedAt(thread, earliest, codexHome);
-    NSString *resumedInClient = ReadyCodexLaunch(launches, sameDirectory, connectedAt,
-        CodexResumeClientReadyAfterConnection, codexHome);
-    if (resumedInClient) return resumedInClient;
-    if (sameDirectory.count != 1) return nil;
-    NSString *onlyLaunch = sameDirectory.firstObject;
-    // A shared host can also serve a desktop conversation in this directory. A title
-    // relay waits for its own TUI evidence, which may not have reached SQLite yet.
-    return CodexLaunchTarget(launches[onlyLaunch])[@"bridgeTitleToken"] ? nil : onlyLaunch;
+// 新版 TUI 在进入会话时更新时间戳。它也会在重新打开已有 thread 时更新，
+// 因而可以区分同一 thread 在两个仍存活的终端之间迁移，与 rollout 的创建目录无关。
+static NSNumber *CodexTUIReferenceTime(NSString *thread, NSString *home) {
+    if (![thread isEqual:thread.lastPathComponent] || [thread hasPrefix:@"."]) return nil;
+    NSString *path = [[home stringByAppendingPathComponent:@"tui-thread-reference-capabilities"]
+        stringByAppendingPathComponent:thread];
+    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    return attributes.fileModificationDate ? @(attributes.fileModificationDate.timeIntervalSince1970) : nil;
 }
 
-static NSDictionary *CodexLaunchTerminalForThreadAtHome(NSString *thread, NSDictionary *payload,
-    NSString *codexHome) {
-    if (thread.length == 0) return @{};
+static BOOL ExplicitlyResumesThread(NSDictionary *launch, NSString *thread) {
+    NSArray *args = ProcessArguments([launch[@"pid"] intValue]);
+    NSUInteger resume = [args indexOfObject:@"resume"];
+    if (resume == NSNotFound) return NO;
+    for (NSUInteger index = resume + 1; index < args.count; index++) {
+        if ([args[index] isEqual:thread]) return YES;
+        // Options that take a value, e.g. --cd and --config, can precede the ID.
+        if ([@[@"-C", @"--cd", @"-c", @"--config", @"-m", @"--model", @"-p", @"--profile",
+            @"--add-dir", @"--enable", @"--disable", @"-s", @"--sandbox", @"-a", @"--ask-for-approval"]
+            containsObject:args[index]]) index++;
+        else if (![args[index] hasPrefix:@"-"]) break;
+    }
+    return NO;
+}
+
+static NSString *ChooseCodexLaunch(NSDictionary *launches, NSString *thread, NSDictionary *payload,
+    NSString *home, NSString *cached, NSNumber *reference) {
+    NSArray *candidates = launches.allKeys;
+    NSString *explicit = nil;
+    double latestLaunch = 0, earliest = DBL_MAX;
+    for (NSString *key in candidates) {
+        NSDictionary *entry = launches[key];
+        double at = [entry[@"launchedAt"] doubleValue];
+        earliest = MIN(earliest, at);
+        if (at > latestLaunch && LaunchHasKnownHome(entry, home) && ExplicitlyResumesThread(entry, thread)) {
+            explicit = key;
+            latestLaunch = at;
+        }
+    }
+    double requestAt = 0;
+    BOOL otherClient = NO;
+    NSNumber *connected = CodexThreadClientConnectedAt(thread, earliest, home, &requestAt, &otherClient);
+    if (otherClient && requestAt >= MAX(latestLaunch, reference.doubleValue)) return nil;
+    if (explicit && latestLaunch > MAX(requestAt, reference.doubleValue)) return explicit;
+    // A newer title reference supersedes both an old RPC and a cached command line.
+    if (connected && (!reference || requestAt >= reference.doubleValue - 1)) {
+        NSString *key = CodexLaunchNearLogEvent(launches, candidates, connected,
+            CodexClientReadyWindow, CodexResumeClientReadyAfterConnection, home, NO, NULL);
+        if (key) return key;
+    }
+    if (cached && reference && [launches[cached][@"references"][thread] isEqual:reference] &&
+        requestAt <= reference.doubleValue) return cached;
+    if (reference && requestAt <= reference.doubleValue + CodexClientReadyWindow) {
+        // Recent clients reload configuration immediately before entering the thread.
+        // Use the TUI marker and a single registered client PID within that short window.
+        BOOL ambiguous = NO;
+        NSString *key = CodexLaunchNearLogEvent(launches, candidates, reference, 0.25, 0, home, YES, &ambiguous);
+        if (ambiguous) return nil;
+        if (!key) key = CodexLaunchNearLogEvent(launches, candidates, reference, 1, 1, home, NO, &ambiguous);
+        if (ambiguous) return nil;
+        if (key) return key;
+    }
+    double previousAttachment = cached ? [launches[cached][@"references"][thread] doubleValue] : 0;
+    if (explicit && (!previousAttachment || latestLaunch >= previousAttachment) && !otherClient) {
+        return explicit;
+    }
+    if (reference || requestAt > 0) return nil;
+    if (cached) return cached;
+    NSDictionary *meta = CodexThreadMeta(thread, payload, home);
+    NSMutableArray *sameDirectory = [NSMutableArray array];
+    for (NSString *key in candidates) {
+        if (LaunchHasKnownHome(launches[key], home) && [launches[key][@"cwd"] isEqual:meta[@"cwd"]]) [sameDirectory addObject:key];
+    }
+    NSString *initial = CodexLaunchNearLogEvent(launches, sameDirectory, meta[@"createdAt"],
+        CodexClientReadyWindow, CodexClientReadyWindow, home, NO, NULL);
+    if (initial) return initial;
+    if (sameDirectory.count != 1) return nil;
+    NSString *only = sameDirectory.firstObject;
+    // A newer client in another directory could have resumed the old conversation.
+    for (NSString *key in candidates) {
+        if (![key isEqual:only] && meta[@"createdAt"] &&
+            [launches[key][@"launchedAt"] doubleValue] > [meta[@"createdAt"] doubleValue]) return nil;
+    }
+    return CodexLaunchTarget(launches[only])[@"bridgeTitleToken"] ? nil : only;
+}
+
+// A shared daemon sends SessionEnd without the originating client PID. If another
+// live terminal took over this thread, defer teardown while that terminal still owns it.
+static NSDictionary *CodexHookTarget(NSDictionary *launch, NSString *thread, NSString *event) {
+    NSDictionary *target = CodexLaunchTarget(launch);
+    if (![event isEqual:@"SessionEnd"] || ![launch[@"transferredThread"] isEqual:thread]) return target;
+    NSMutableDictionary *retained = [target mutableCopy];
+    retained[@"deferredSessionEnd"] = @YES;
+    return retained;
+}
+
+static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *payload, NSString *home) {
+    if (!thread.length) return @{};
     int lock = LockCodexLaunchRegistry();
     if (lock < 0) return @{};
     @try {
-        NSMutableDictionary<NSString *, NSDictionary *> *launches = LoadLiveCodexLaunches();
-        for (NSDictionary *entry in launches.allValues) {
-            if ([entry[@"threads"] containsObject:thread]) return CodexLaunchTarget(entry);
+        NSMutableDictionary *registry = LoadLiveCodexLaunches();
+        NSMutableDictionary *launches = [NSMutableDictionary dictionary];
+        NSString *cached = nil;
+        for (NSString *key in registry) {
+            NSDictionary *entry = registry[key];
+            if (!LaunchUsesHome(entry, home)) continue;
+            launches[key] = entry;
+            if (LaunchHasKnownHome(entry, home) && [entry[@"threads"] containsObject:thread]) cached = key;
         }
-        NSDictionary *meta = CodexThreadMeta(thread, payload, codexHome);
-        NSString *key = meta[@"cwd"] ? ChooseCodexLaunch(launches, meta[@"cwd"], meta[@"createdAt"], thread, codexHome) : nil;
-        if (!key) return @{};
-        NSMutableDictionary *entry = [launches[key] mutableCopy];
-        NSMutableArray *threads = [entry[@"threads"] mutableCopy] ?: [NSMutableArray array];
-        [threads addObject:thread];
-        while (threads.count > CodexLaunchThreadLimit) [threads removeObjectAtIndex:0];
-        entry[@"threads"] = threads;
-        launches[key] = entry;
-        SaveCodexLaunches(launches);
-        return CodexLaunchTarget(entry);
+        if (!launches.count) return @{};
+        NSNumber *reference = CodexTUIReferenceTime(thread, home);
+        NSString *event = payload[@"hook_event_name"];
+        BOOL interactive = !event || [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
+        if (cached && !interactive && (!reference || [registry[cached][@"references"][thread] isEqual:reference])) {
+            return CodexHookTarget(registry[cached], thread, event);
+        }
+
+        NSString *key = ChooseCodexLaunch(launches, thread, payload, home, cached, reference);
+        if (!key && !cached) return @{};
+        BOOL claim = [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
+        NSString *transferred = key ? registry[key][@"transferredThread"] : nil;
+        BOOL changedForeground = claim && transferred && ![thread isEqual:transferred];
+        if ([cached isEqual:key] && !changedForeground &&
+            (!reference || [registry[key][@"references"][thread] isEqual:reference])) {
+            return CodexHookTarget(registry[key], thread, event);
+        }
+        for (NSString *candidate in launches) {
+            NSDictionary *old = registry[candidate];
+            BOOL chosen = [candidate isEqual:key];
+            if (!chosen && ![old[@"threads"] containsObject:thread]) continue;
+            NSMutableDictionary *entry = [old mutableCopy];
+            NSMutableArray *threads = [entry[@"threads"] mutableCopy];
+            NSMutableDictionary *references = [entry[@"references"] mutableCopy] ?: [NSMutableDictionary dictionary];
+            [threads removeObject:thread];
+            [references removeObjectForKey:thread];
+            if ([entry[@"transferredThread"] isEqual:thread] && !chosen) [entry removeObjectForKey:@"transferredThread"];
+            if (chosen) {
+                entry[@"home"] = home;
+                if (cached && ![cached isEqual:key]) entry[@"transferredThread"] = thread;
+                else if (changedForeground) [entry removeObjectForKey:@"transferredThread"];
+                [threads addObject:thread];
+                if (reference) references[thread] = reference;
+                if (threads.count > CodexLaunchThreadLimit) {
+                    [references removeObjectForKey:threads.firstObject];
+                    [threads removeObjectAtIndex:0];
+                }
+            }
+            entry[@"threads"] = threads;
+            entry[@"references"] = references;
+            registry[candidate] = entry;
+        }
+        SaveCodexLaunches(registry);
+        return key ? CodexHookTarget(registry[key], thread, event) : @{};
     } @finally {
         UnlockCodexLaunchRegistry(lock);
     }
 }
 
 NSDictionary *CodexLaunchTerminalForThread(NSString *thread, NSDictionary *payload) {
-    // 是路径，不能走 SanitizedShortString：它会删掉 `/`，拼出一个不存在的目录。
-    NSString *profileHome = NSProcessInfo.processInfo.environment[@"CC_PETS_PROFILE_HOME"];
-    profileHome = [profileHome isKindOfClass:NSString.class] && profileHome.isAbsolutePath
-        ? profileHome.stringByStandardizingPath : nil;
-    return CodexLaunchTerminalForThreadAtHome(thread, payload, profileHome);
+    return CodexLaunchTerminalAtHome(thread, payload, CodexPairingHome());
+}
+
+NSDictionary *CodexTerminalForRecordedSession(NSDictionary *record) {
+    NSString *home = record[@"codexHome"];
+    if (![record[@"provider"] isEqual:@"Codex"] || ![home isKindOfClass:NSString.class] || !home.isAbsolutePath) return nil;
+    NSDictionary *payload = @{@"cwd": record[@"cwd"] ?: @"", @"transcript_path": record[@"transcriptPath"] ?: @""};
+    return CodexLaunchTerminalAtHome(record[@"session"], payload, home.stringByStandardizingPath.stringByResolvingSymlinksInPath);
 }
 
 NSDictionary *TerminalFocusTargetForHook(NSDictionary *payload, NSString *provider) {

@@ -69,6 +69,16 @@ static void WriteRollout(NSString *codexHome, NSString *thread, NSString *cwd, N
         [NSString stringWithFormat:@"rollout-2026-09-30T00-00-00-%@.jsonl", thread]] atomically:YES];
 }
 
+static void TouchTUIReference(NSString *home, NSString *thread, NSTimeInterval at) {
+    NSString *dir = [home stringByAppendingPathComponent:@"tui-thread-reference-capabilities"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [dir stringByAppendingPathComponent:thread];
+    [files createFileAtPath:path contents:nil attributes:nil];
+    [files setAttributes:@{NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:at]}
+        ofItemAtPath:path error:nil];
+}
+
 // 多客户端配对需要真实格式的就绪元数据，只有 rollout 创建时间不能确定所属 PID。
 static BOOL WriteLog(NSString *codexHome, NSTimeInterval at, NSString *process, NSString *target,
     NSString *thread, NSString *body) {
@@ -128,6 +138,8 @@ static BOOL CheckCodexLaunchPairing(void) {
     NSString *codexHome = [root stringByAppendingPathComponent:@"codex"];
     setenv("CC_PETS_STATE_DIR", [root stringByAppendingPathComponent:@"state"].UTF8String, 1);
     setenv("CC_PETS_CODEX_HOME", codexHome.UTF8String, 1);
+    setenv("CODEX_HOME", codexHome.UTF8String, 1);
+    setenv("CC_PETS_PROFILE_HOME", codexHome.UTF8String, 1);
     NSTask *first = SleepingProcess(), *second = SleepingProcess(), *third = SleepingProcess();
     // 就绪时间必须晚于真实子进程的创建时间，否则应被 PID 复用保护拒绝。
     // 后续时间是模拟事件的时间线，无需真实 sleep 等待。
@@ -177,15 +189,63 @@ static BOOL CheckCodexLaunchPairing(void) {
     ok &= WriteServerRequest(codexHome, t + 56, @"thread/resume", @"thread-d", 8, @"Codex Desktop");
     ok &= ExpectTTY(@"TUI 内 /resume 的旧会话", @"thread-r", @{}, @"ttys021");
     ok &= ExpectTTY(@"桌面端恢复的同目录会话", @"thread-d", @{}, nil);
+    // 原始工作目录仍是 A，旧终端仍在线。后来的跨目录连接必须替换旧缓存。
+    ok &= WriteServerRequest(codexHome, t + 57, @"thread/resume", @"thread-x", 7, @"codex-tui");
+    ok &= ExpectTTY(@"从 B 恢复仍在 A 打开的会话", @"thread-x", @{}, @"ttys021");
+    ok &= [CodexLaunchTerminalForThread(@"thread-x", @{@"hook_event_name": @"SessionEnd"})[@"deferredSessionEnd"] boolValue];
+    ok &= WriteServerRequest(codexHome, t + 58, @"thread/fork", @"forked", 7, @"codex-tui");
+    ok &= ExpectTTY(@"TUI 内 fork 的新会话", @"forked", @{@"hook_event_name": @"UserPromptSubmit"}, @"ttys021");
+    ok &= ![CodexLaunchTerminalForThread(@"thread-x", @{@"hook_event_name": @"SessionEnd"})[@"deferredSessionEnd"] boolValue];
+
+    // 现场版本更新的是当前 TUI 的引用文件，同一会话会多次更新时间。
+    double attached = t + 60;
+    TouchTUIReference(codexHome, @"thread-y", attached);
+    ok &= WriteLog(codexHome, attached - 0.03, @"pid:4242:daemon-fixture",
+        @"codex_app_server::request_processors::thread_lifecycle", @"thread-y",
+        @"composing running thread resume response thread_id=thread-y request_id=ConnectionRequestId { connection_id: ConnectionId(26) }");
+    NSString *configLog = @"codex_config::loader::layer_io";
+    ok &= WriteLog(codexHome, attached - 0.06, [NSString stringWithFormat:@"pid:%d:tui", resumer.processIdentifier],
+        configLog, nil, @"configuration loaded");
+    ok &= ExpectTTY(@"新格式的跨目录 /resume", @"thread-y", @{}, @"ttys021");
+    TouchTUIReference(codexHome, @"thread-y", attached + 2);
+    ok &= WriteLog(codexHome, attached + 1.96, [NSString stringWithFormat:@"pid:%d:tui", first.processIdentifier],
+        configLog, nil, @"configuration loaded");
+    ok &= ExpectTTY(@"从已有缓存迁回原终端", @"thread-y", @{}, @"ttys011");
+
+    TouchTUIReference(codexHome, @"ambiguous", attached + 4);
+    for (NSTask *client in @[first, second]) {
+        ok &= WriteLog(codexHome, attached + 3.96, [NSString stringWithFormat:@"pid:%d:tui", client.processIdentifier],
+            configLog, nil, @"configuration loaded");
+    }
+    ok &= ExpectTTY(@"两个客户端同时产生引用证据", @"ambiguous", @{}, nil);
+
+    NSTask *explicit = [NSTask new];
+    explicit.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
+    explicit.arguments = @[@"--wait-fixture", @"resume", @"--all", @"thread-z"];
+    [explicit launch];
+    ok &= RegisterCodexLaunchForProcess(explicit.processIdentifier, @"/work/elsewhere", @{@"tty": @"ttys031"}, t + 70);
+    ok &= ExpectTTY(@"命令行跨目录恢复已缓存的会话", @"thread-z", @{}, @"ttys031");
+    setenv("CC_PETS_PROFILE_HOME", [codexHome stringByAppendingPathComponent:@"other"].UTF8String, 1);
+    ok &= ExpectTTY(@"其他账号不能认领显式 resume", @"thread-z", @{}, nil);
+    setenv("CC_PETS_PROFILE_HOME", codexHome.UTF8String, 1);
+    [explicit terminate];
+    [explicit waitUntilExit];
+    [first terminate];
+    [first waitUntilExit];
+    ok &= WriteServerRequest(codexHome, t + 80, @"thread/resume", @"thread-y", 7, @"codex-tui");
+    ok &= ExpectTTY(@"A 退出以后 B 恢复", @"thread-y", @{}, @"ttys021");
+    ok &= WriteServerRequest(codexHome, t + 81, @"thread/start", @"new-in-b", 7, @"codex-tui");
+    ok &= ExpectTTY(@"B 原地 /new", @"new-in-b", @{}, @"ttys021");
+    ok &= WriteServerRequest(codexHome, t + 82, @"thread/resume", @"new-in-b", 9, @"Codex Desktop");
+    ok &= ExpectTTY(@"桌面接手以前在 B 的会话", @"new-in-b", @{}, nil);
+    ok &= ExpectTTY(@"桌面后续工具事件不能复用已失效绑定", @"new-in-b", @{@"hook_event_name": @"PreToolUse"}, nil);
     [resumer terminate];
     [resumer waitUntilExit];
     // CLI 退出后，它的配对随之失效。
     [third terminate];
     [third waitUntilExit];
     ok &= ExpectTTY(@"CLI 退出后的会话", @"thread-z", @{@"cwd": @"/work/b"}, nil);
-    [first terminate];
     [second terminate];
-    [first waitUntilExit];
     [second waitUntilExit];
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];
     return ok;
@@ -194,6 +254,7 @@ static BOOL CheckCodexLaunchPairing(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "--probe") == 0) return RunProbe();
+        if (argc > 1 && strcmp(argv[1], "--wait-fixture") == 0) { sleep(60); return 0; }
         BOOL ok = YES;
         ok &= CheckCandidates(@"Antigravity", @{
             @"tty": @"ttys003", @"program": @"vscode",

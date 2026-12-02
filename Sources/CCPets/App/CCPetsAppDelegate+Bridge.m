@@ -310,22 +310,37 @@
     NSString *session = [self bridgeSessionIdForRecord:record];
     return session ? self.bridgeSessions[session] : nil;
 }
-// 本机会话的终端：优先用桌宠自己记录的该会话终端信息（带宿主应用），其次按 tty 对上任一
-// 已知终端，最后借用最近一次的宿主应用配上 bridge 记录的 tty。
+// 点击时重新解析共享 Codex 的归属：标题回补或另一终端 resume 可能晚于最后一条卡片事件。
+- (NSDictionary *)focusTargetForRecord:(NSDictionary *)record {
+    NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class] ? record[@"terminal"] : nil;
+    if ([record[@"provider"] isEqual:@"Codex"] && (!terminal.count || terminal[@"clientPid"])) {
+        NSDictionary *resolved = CodexTerminalForRecordedSession(record);
+        if (resolved.count || terminal[@"clientPid"]) return resolved;
+    }
+    return terminal;
+}
+// 新注册包含完整的终端身份；旧注册再用事件和 TTY 定位。
 - (NSDictionary *)terminalTargetForBridgeSession:(NSString *)sessionId {
+    NSDictionary *registered = CCBridgeReadSession(sessionId);
+    NSDictionary *bound = [registered[@"terminal"] isKindOfClass:NSDictionary.class] ? registered[@"terminal"] : nil;
+    if (bound && !CCBridgeSessionLive(registered)) return nil;
+    if (bound.count) return bound;
     NSString *tty = self.bridgeSessions[sessionId][@"tty"];
     NSDictionary *byTty = nil;
     for (NSDictionary *record in self.agentSessionRecords.allValues) {
         NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class] ? record[@"terminal"] : nil;
+        if ([SanitizedShortString(record[@"session"], 128) isEqualToString:sessionId]) {
+            NSDictionary *target = [self focusTargetForRecord:record];
+            if (target.count) return target;
+        }
         if (terminal.count == 0) continue;
-        if ([SanitizedShortString(record[@"session"], 128) isEqualToString:sessionId]) return terminal;
         if (tty.length > 0 && [[terminal[@"tty"] lastPathComponent] isEqualToString:tty]) byTty = terminal;
     }
     if (byTty) return byTty;
     if (tty.length > 0 && self.lastTerminalFocusTarget.count > 0) {
         NSMutableDictionary *target = [self.lastTerminalFocusTarget mutableCopy];
         target[@"tty"] = tty;
-        [target removeObjectForKey:@"session"];
+        [target removeObjectsForKeys:@[@"session", @"ideInstance", @"ideTerminal", @"bridgeTitleToken", @"clientPid", @"clientStartedAt"]];
         return target;
     }
     return nil;

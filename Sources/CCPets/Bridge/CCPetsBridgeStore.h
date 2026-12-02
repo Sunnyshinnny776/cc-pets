@@ -53,6 +53,8 @@ NSDictionary *CCBridgeReadSession(id sessionId);
 NSArray<NSDictionary *> *CCBridgeListSessions(void);
 NSNumber *CCBridgeSessionHostPID(NSDictionary *session);
 void CCBridgeRemoveSession(id sessionId);
+// Applies a paired terminal only to the current registration and in hook order.
+BOOL CCBridgeSetSessionTerminal(NSString *session, NSDictionary *terminal, NSTimeInterval eventAt, NSNumber *registration);
 void CCBridgeRemoveSessionIfOffline(id sessionId);
 NSString *CCBridgeNormalizeSessionName(id value);
 // 仅对标记为自动生成的名字去掉账号段；自定义名字及旧记录保持原名。

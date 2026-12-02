@@ -4,6 +4,8 @@
 #import "CCPetsBridge.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsJSON.h"
+#import "CCPetsProcessIdentity.h"
+#import "CCPetsPaths.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <libproc.h>
 #import <sys/sysctl.h>
@@ -342,6 +344,20 @@ void CCBridgeRemoveSession(id sessionId) {
     NSString *lock = WaitForLock(@"sessions");
     @try { unlink(SessionFile(safe).fileSystemRepresentation); }
     @finally { CCBridgeReleaseLock(lock); }
+}
+
+BOOL CCBridgeSetSessionTerminal(NSString *session, NSDictionary *terminal, NSTimeInterval eventAt, NSNumber *registration) {
+    if (!CCBridgeSafeSessionId(session) || !registration) return NO;
+    return [CCBridgeWithLock(@"sessions", ^id {
+        NSMutableDictionary *record = [CCBridgeReadSession(session) mutableCopy];
+        if (![record[@"startedAt"] isEqual:registration] || [record[@"terminalEventAt"] doubleValue] > eventAt) return @NO;
+        record[@"terminal"] = terminal;
+        record[@"terminalEventAt"] = @(eventAt);
+        if (terminal[@"tty"]) record[@"tty"] = terminal[@"tty"];
+        else if (!terminal.count) [record removeObjectForKey:@"tty"];
+        CCBridgeWriteJSON(SessionFile(session), record);
+        return @YES;
+    }) boolValue];
 }
 
 void CCBridgeRemoveSessionIfOffline(id sessionId) {
@@ -1165,6 +1181,18 @@ NSDictionary *CCBridgeFindAgentAncestor(pid_t startPid) {
 BOOL CCBridgeSessionLive(NSDictionary *session) {
     if (![session isKindOfClass:NSDictionary.class] || [session[@"status"] isEqual:@"gone"]) return NO;
     NSString *provider = session[@"provider"];
+    NSDictionary *terminal = [session[@"terminal"] isKindOfClass:NSDictionary.class] ? session[@"terminal"] : nil;
+    if ([provider isEqual:@"Codex"] && [terminal[@"clientStartedAt"] doubleValue] > 0) {
+        pid_t client = [terminal[@"clientPid"] intValue];
+        if (!CCBridgeProcessAlive(client)) return NO;
+        double started = CCPetsProcessStartedAt(client);
+        if (started > 0 && started != [terminal[@"clientStartedAt"] doubleValue]) return NO;
+    }
+    if ([provider isEqual:@"Codex"] && [terminal[@"deferredSessionEnd"] boolValue]) {
+        NSDictionary *launches = CCBridgeReadJSON(CodexLaunchRegistryPath());
+        NSDictionary *launch = launches[[terminal[@"clientPid"] stringValue]];
+        if (![launch[@"transferredThread"] isEqual:session[@"session"]]) return NO;
+    }
     NSNumber *pid = CCBridgeSessionHostPID(session);
     if ([provider isEqual:CCBridgeAntigravityAppProvider]) {
         return pid.intValue > 1 && [CCBridgeOptions()[@"antigravityApp"] isEqual:@YES] && AntigravityAppHost(pid.intValue);

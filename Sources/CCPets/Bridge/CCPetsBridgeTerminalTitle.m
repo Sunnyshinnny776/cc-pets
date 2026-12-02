@@ -21,25 +21,17 @@ BOOL CCBridgeTerminalTitleEnabled(void) {
     return CCBridgeEnabled() && [CCBridgeOptions()[@"tabTitle"] boolValue];
 }
 
-static void BindTerminalTitle(NSString *launchToken, NSString *provider, NSString *sessionID, BOOL replace) {
+void CCBridgeBindTerminalTitle(NSString *launchToken, NSString *provider, NSString *sessionID, NSTimeInterval eventAt) {
     if (!provider.length || !CCBridgeSafeSessionId(sessionID)) return;
     NSString *path = BindingPath(launchToken, YES);
     if (!path) return;
     CCBridgeWithLock(@"terminal-title-bindings", ^id {
         NSDictionary *binding = CCBridgeReadJSON(path);
-        if (!binding || (replace && ![binding[@"session"] isEqual:sessionID])) {
-            CCBridgeWriteJSON(path, @{@"provider": provider, @"session": sessionID});
+        if ([binding[@"eventAt"] doubleValue] <= eventAt) {
+            CCBridgeWriteJSON(path, @{@"provider": provider, @"session": sessionID, @"eventAt": @(eventAt)});
         }
         return nil;
     });
-}
-
-void CCBridgeBindTerminalTitle(NSString *launchToken, NSString *provider, NSString *sessionID) {
-    BindTerminalTitle(launchToken, provider, sessionID, YES);
-}
-
-void CCBridgeBindTerminalTitleIfUnbound(NSString *launchToken, NSString *provider, NSString *sessionID) {
-    BindTerminalTitle(launchToken, provider, sessionID, NO);
 }
 
 void CCBridgeClearTerminalTitleBinding(NSString *launchToken) {
@@ -66,7 +58,10 @@ NSString *CCBridgeTerminalTitleName(NSString *provider, NSString *launchToken, p
     NSString *path = BindingPath(launchToken, NO);
     id binding = path ? CCBridgeReadJSON(path) : nil;
     if (![binding isKindOfClass:NSDictionary.class] || ![binding[@"provider"] isEqual:provider]) return nil;
-    return CCBridgeTerminalTitleNameForSession(StringValue(binding[@"session"]), provider);
+    NSString *session = StringValue(binding[@"session"]);
+    NSDictionary *terminal = CCBridgeReadSession(session)[@"terminal"];
+    if (terminal && ![terminal[@"bridgeTitleToken"] isEqual:launchToken]) return nil;
+    return CCBridgeTerminalTitleNameForSession(session, provider);
 }
 
 static NSString *PlainTitle(NSString *value) {
@@ -90,6 +85,11 @@ int CCBridgePrintAntigravityTitle(NSString *originalTitle) {
         if (![state isKindOfClass:NSDictionary.class]) state = @{};
         NSString *sessionID = StringValue(state[@"conversation_id"]) ?: StringValue(state[@"session_id"]);
         NSString *nickname = CCBridgeTerminalTitleNameForSession(sessionID, CCBridgeAntigravityProvider);
+        if (nickname) {
+            NSDictionary *ancestor = CCBridgeFindAgentAncestor(getppid());
+            NSNumber *owner = CCBridgeSessionHostPID(CCBridgeReadSession(sessionID));
+            if (owner && [ancestor[@"provider"] isEqual:CCBridgeAntigravityProvider] && ![owner isEqual:ancestor[@"pid"]]) nickname = nil;
+        }
         NSString *base = originalTitle;
         if (base == nil) {
             NSString *title = PlainTitle(StringValue(state[@"conversation_title"]));

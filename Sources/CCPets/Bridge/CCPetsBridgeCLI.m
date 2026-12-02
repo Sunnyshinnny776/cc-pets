@@ -13,6 +13,7 @@
 #import "CCPetsCLISupport.h"
 #import "CCPetsProfiles.h"
 #import "CCPetsTerminalFocus.h"
+#import "CCPetsProcessIdentity.h"
 #import <unistd.h>
 #import <math.h>
 
@@ -238,9 +239,23 @@ static NSDictionary *CheckReservations(NSDictionary *payload, NSString *sessionI
         @"permissionDecisionReason": reason}} : nil;
 }
 
-NSDictionary *CCBridgeHandleAntigravityHook(NSString *event, NSDictionary *payload) {
+// Serialize ownership changes and end-of-session cleanup for this conversation only.
+// A still-running older CLI can emit Stop/tool events after its replacement has resumed.
+static BOOL ReplacedSessionOwner(NSDictionary *record, NSNumber *incoming, NSString *event) {
+    NSNumber *owner = CCBridgeSessionHostPID(record);
+    if (!owner || [owner isEqual:incoming]) return NO;
+    if ([event isEqual:@"SessionEnd"]) return incoming != nil || CCBridgeSessionLive(record);
+    if (!CCBridgeSessionLive(record)) return NO;
+    // An explicit start or a user turn can legitimately switch back to an older,
+    // already-running terminal. Background work and teardown cannot take ownership.
+    if ([event isEqual:@"PreInvocation"]) {
+        return CCPetsProcessStartedAt(incoming.intValue) < CCPetsProcessStartedAt(owner.intValue);
+    }
+    return !incoming || ![@[@"SessionStart", @"UserPromptSubmit"] containsObject:event];
+}
+
+static NSDictionary *HandleAntigravityHook(NSString *event, NSDictionary *payload, NSString *sessionId) {
     if (!CCBridgeEnabled()) return nil;
-    NSString *sessionId = CCBridgeSafeSessionId(payload[@"conversationId"]);
     NSDictionary *ancestor = CCBridgeFindAgentAncestor(getppid());
     NSString *provider = ancestor[@"provider"];
     BOOL app = [provider isEqual:CCBridgeAntigravityAppProvider];
@@ -266,9 +281,13 @@ NSDictionary *CCBridgeHandleAntigravityHook(NSString *event, NSDictionary *paylo
     NSString *status = @{@"SessionStart": @"idle", @"PreInvocation": @"busy", @"Stop": @"idle"}[event];
     if (!status || ([event isEqual:@"Stop"] && [payload[@"fullyIdle"] isEqual:@NO])) return nil;
     NSNumber *pid = ancestor[@"pid"];
-    CCBridgeUpsertSession(sessionId, provider, pid, cwd, app ? nil : CCBridgeProcessTty(pid.intValue),
+    if (ReplacedSessionOwner(known, pid, event)) return nil;
+    NSDictionary *terminal = !app && ![event isEqual:@"Stop"] ? TerminalFocusTargetFromEnvironment() : nil;
+    NSString *tty = app ? nil : (StringValue(terminal[@"tty"]) ?: CCBridgeProcessTty(pid.intValue));
+    NSDictionary *registration = CCBridgeUpsertSession(sessionId, provider, pid, cwd, tty,
         status, CCPetsEnvironmentValue(@"CC_BRIDGE_NAME"), CCPetsEnvironmentValue(@"CC_PETS_PROFILE_ID"),
         CCPetsEnvironmentValue(@"CC_PETS_PROFILE_NAME"), @[]);
+    if (terminal.count) CCBridgeSetSessionTerminal(sessionId, terminal, NSDate.date.timeIntervalSince1970, registration[@"startedAt"]);
     if ([event isEqual:@"Stop"]) {
         if (CCBridgeHasIdleSubscriptions(sessionId)) CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"notify-idle", sessionId]);
         return nil;
@@ -289,21 +308,31 @@ NSDictionary *CCBridgeHandleAntigravityHook(NSString *event, NSDictionary *paylo
     return steps.count > 0 ? @{@"injectSteps": steps} : nil;
 }
 
+NSDictionary *CCBridgeHandleAntigravityHook(NSString *event, NSDictionary *payload) {
+    NSString *session = CCBridgeSafeSessionId(payload[@"conversationId"]);
+    if (!session || !CCBridgeEnabled()) return nil;
+    if ([event isEqual:@"PreToolUse"]) return HandleAntigravityHook(event, payload, session);
+    return CCBridgeWithLock([@"session-hook-" stringByAppendingString:session], ^id {
+        return HandleAntigravityHook(event, payload, session);
+    });
+}
+
 void CCBridgeFinishAntigravityHook(BOOL written) {
     FinishInboxOutput(written);
 }
 
-static NSDictionary *RunHook(NSString *input) {
-    if (!CCBridgeEnabled()) return nil;
-    NSString *provider = CCPetsEnvironmentValue(@"CC_BRIDGE_HOOK");
-    if (![@[@"Claude", @"Codex"] containsObject:provider ?: @""]) return nil;
-    NSDictionary *payload = ParseJSON(input);
-    if (![payload isKindOfClass:NSDictionary.class]) return nil;
-    NSString *event = StringValue(payload[@"hook_event_name"]);
-    NSString *sessionId = CCBridgeSafeSessionId(payload[@"session_id"]);
-    if (event.length == 0 || !sessionId) return nil;
-
+static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NSString *event,
+    NSDictionary *payload, NSTimeInterval eventAt) {
+    NSDictionary *ancestor = CCBridgeFindAgentAncestor(getppid());
+    NSDictionary *known = CCBridgeReadSession(sessionId);
+    NSNumber *observedPID = [ancestor[@"provider"] isEqual:provider] ? ancestor[@"pid"] : nil;
+    if (ReplacedSessionOwner(known, observedPID, event)) return nil;
     if ([event isEqualToString:@"SessionEnd"]) {
+        if ([provider isEqual:@"Codex"] && known && TerminalFocusRunsUnderSharedAgentHost()) {
+            NSDictionary *terminal = TerminalFocusTargetForHook(payload, provider);
+            if ([terminal[@"deferredSessionEnd"] boolValue] &&
+                CCBridgeSetSessionTerminal(sessionId, terminal, eventAt, known[@"startedAt"])) return nil;
+        }
         // 各步互不依赖：一步等锁超时，其余的清理也要做完。
         for (void (^step)(void) in @[
             ^{ CCBridgeRemoveSession(sessionId); },
@@ -316,44 +345,36 @@ static NSDictionary *RunHook(NSString *input) {
         }
         return nil;
     }
-    // 编辑前检查文件预留。不更新注册表——这个 hook 每次编辑都会跑，保持最轻。
-    if ([event isEqualToString:@"PreToolUse"]) {
-        return [CCBridgeOptions()[@"editGuard"] boolValue] ? CheckReservations(payload, sessionId) : nil;
-    }
-    // 没有持久化转录的 Codex 临时任务不能作为 queue 的收件会话，但仍需检查文件预留。
-    // 缺字段的旧版 hook 保持兼容；SessionEnd 仍先走上面的清理。
-    if ([provider isEqualToString:@"Codex"] && payload[@"transcript_path"] == NSNull.null) return nil;
-
     NSString *status = @{@"SessionStart": @"idle", @"UserPromptSubmit": @"busy", @"Stop": @"idle"}[event];
-    NSDictionary *known = CCBridgeReadSession(sessionId);
-    // 每次都重新探测：`claude --resume` 会在新进程里沿用同一个 session id。
-    NSDictionary *ancestor = CCBridgeFindAgentAncestor(getppid());
-    NSNumber *pid = [ancestor[@"provider"] isEqual:provider] ? ancestor[@"pid"] : known[@"pid"];
+    NSNumber *pid = observedPID ?: CCBridgeSessionHostPID(known);
     BOOL titleEnabled = CCBridgeTerminalTitleEnabled();
     BOOL interactiveEvent = [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
     NSDictionary *terminal = nil;
-    if (interactiveEvent && (titleEnabled || CCPetsEnvironmentValue(@"CC_PETS_BRIDGE_TITLE_TOKEN").length > 0)) {
+    if (interactiveEvent) {
         @try { terminal = TerminalFocusTargetForHook(payload, provider); } @catch (NSException *exception) {}
     }
     NSString *titleToken = StringValue(terminal[@"bridgeTitleToken"]);
-    NSString *tty = titleToken ? StringValue(terminal[@"tty"]) : nil;
-    if (!tty) tty = [event isEqual:@"Stop"] ? StringValue(known[@"tty"]) : nil;
-    if (!tty && pid) tty = CCBridgeProcessTty(pid.intValue);
+    NSString *tty = StringValue(terminal[@"tty"]);
+    if (!tty && [event isEqual:@"Stop"]) tty = StringValue(known[@"tty"]);
+    if (!tty && pid && !TerminalFocusRunsUnderSharedAgentHost()) tty = CCBridgeProcessTty(pid.intValue);
     // 账号名写进 profileName 字段，也作为默认会话名的前缀：<账号名>.<项目名>.<动物>。
     NSString *preferredName = CCPetsEnvironmentValue(@"CC_BRIDGE_NAME");
-    CCBridgeUpsertSession(sessionId, provider, pid, StringValue(payload[@"cwd"]),
+    NSDictionary *registration = CCBridgeUpsertSession(sessionId, provider, pid, StringValue(payload[@"cwd"]),
         tty, status,
         // hook 继承宿主 CLI 的环境：`CC_BRIDGE_NAME=frontend claude` 即以 frontend 注册。只在首次注册时生效。
         preferredName, CCPetsEnvironmentValue(@"CC_PETS_PROFILE_ID"),
         CCPetsEnvironmentValue(@"CC_PETS_PROFILE_NAME"), @[]);
+    BOOL shared = interactiveEvent && [provider isEqual:@"Codex"] && TerminalFocusRunsUnderSharedAgentHost();
+    if (terminal.count || shared) {
+        CCBridgeSetSessionTerminal(sessionId, terminal ?: @{}, eventAt, registration[@"startedAt"]);
+    }
     if (titleEnabled && interactiveEvent) {
         @try {
             if (titleToken.length > 0) {
-                CCBridgeBindTerminalTitle(titleToken, provider, sessionId);
-            } else if ([provider isEqual:@"Codex"] && CodexHasTerminalTitleLaunch(StringValue(payload[@"cwd"])) &&
-                TerminalFocusRunsUnderSharedAgentHost()) {
+                CCBridgeBindTerminalTitle(titleToken, provider, sessionId, eventAt);
+            } else if (shared && CodexHasTerminalTitleLaunch()) {
                 CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"retry-codex-title", sessionId,
-                    StringValue(payload[@"cwd"]), StringValue(payload[@"transcript_path"]) ?: @""]);
+                    StringValue(payload[@"cwd"]) ?: @"", StringValue(payload[@"transcript_path"]) ?: @"", [NSString stringWithFormat:@"%.17g", eventAt], [registration[@"startedAt"] stringValue]]);
             }
         } @catch (NSException *exception) {}
     }
@@ -375,6 +396,30 @@ static NSDictionary *RunHook(NSString *input) {
     return nil;
 }
 
+static NSDictionary *RunHook(NSString *input) {
+    if (!CCBridgeEnabled()) return nil;
+    NSString *provider = CCPetsEnvironmentValue(@"CC_BRIDGE_HOOK");
+    if (![@[@"Claude", @"Codex"] containsObject:provider ?: @""]) return nil;
+    NSDictionary *payload = ParseJSON(input);
+    if (![payload isKindOfClass:NSDictionary.class]) return nil;
+    NSString *event = StringValue(payload[@"hook_event_name"]);
+    NSString *sessionId = CCBridgeSafeSessionId(payload[@"session_id"]);
+    if (event.length == 0 || !sessionId) return nil;
+
+    // 编辑前检查文件预留。不更新注册表——这个 hook 每次编辑都会跑，保持最轻。
+    if ([event isEqualToString:@"PreToolUse"]) {
+        return [CCBridgeOptions()[@"editGuard"] boolValue] ? CheckReservations(payload, sessionId) : nil;
+    }
+    // 没有持久化转录的 Codex 临时任务不能作为 queue 的收件会话，但仍需检查文件预留。
+    // 缺字段的旧版 hook 保持兼容；SessionEnd 仍先走上面的清理。
+    if (![event isEqual:@"SessionEnd"] && [provider isEqual:@"Codex"] && payload[@"transcript_path"] == NSNull.null) return nil;
+
+    NSTimeInterval eventAt = NSDate.date.timeIntervalSince1970;
+    return CCBridgeWithLock([@"session-hook-" stringByAppendingString:sessionId], ^id {
+        return HandleAgentHook(provider, sessionId, event, payload, eventAt);
+    });
+}
+
 // 这是别人 CLI 的关键路径：任何异常都吞掉并 exit 0，CC Bridge 出错不能拖垮对方的一轮对话。
 static int HookCommand(void) {
     BOOL written = NO;
@@ -391,34 +436,35 @@ static int HookCommand(void) {
 }
 
 static int RetryCodexTerminalTitleCommand(NSArray<NSString *> *arguments) {
-    if (arguments.count != 3 || !CCBridgeTerminalTitleEnabled()) return 0;
+    if (arguments.count != 5 || !CCBridgeTerminalTitleEnabled()) return 0;
     NSString *session = CCBridgeSafeSessionId(arguments[0]);
     NSString *cwd = arguments[1];
-    if (!session || !cwd.isAbsolutePath) return 0;
+    NSTimeInterval eventAt = [arguments[3] doubleValue];
+    if (!session || eventAt <= 0) return 0;
 
-    NSString *lock = nil;
+    NSNumber *registration = @([arguments[4] longLongValue]);
     @try {
-        lock = CCBridgeAcquireLock([@"codex-title-retry-" stringByAppendingString:session]);
-        if (!lock) return 0;
         // Codex can buffer TUI startup logs for 10 seconds. Wait outside the hook.
         NSDictionary *payload = @{@"cwd": cwd, @"transcript_path": arguments[2]};
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 16;
         while (NSProcessInfo.processInfo.systemUptime < deadline) {
             @autoreleasepool {
-                if (!CCBridgeTerminalTitleEnabled() || !CodexHasTerminalTitleLaunch(cwd)) break;
+                if (!CCBridgeTerminalTitleEnabled() || !CodexHasTerminalTitleLaunch()) break;
                 NSDictionary *record = CCBridgeReadSession(session);
-                if (![record[@"provider"] isEqual:@"Codex"] || !CCBridgeSessionLive(record)) break;
-                NSString *token = StringValue(CodexLaunchTerminalForThread(session, payload)[@"bridgeTitleToken"]);
+                if (![record[@"provider"] isEqual:@"Codex"] || ![record[@"startedAt"] isEqual:registration] ||
+                    [record[@"terminalEventAt"] doubleValue] > eventAt || !CCBridgeSessionLive(record)) break;
+                NSDictionary *terminal = CodexLaunchTerminalForThread(session, payload);
+                NSString *token = StringValue(terminal[@"bridgeTitleToken"]);
                 if (token.length > 0) {
-                    CCBridgeBindTerminalTitleIfUnbound(token, @"Codex", session);
+                    if (CCBridgeSetSessionTerminal(session, terminal, eventAt, registration)) {
+                        CCBridgeBindTerminalTitle(token, @"Codex", session, eventAt);
+                    }
                     break;
                 }
             }
             sleep(2);
         }
     } @catch (NSException *exception) {
-    } @finally {
-        CCBridgeReleaseLock(lock);
     }
     return 0;
 }

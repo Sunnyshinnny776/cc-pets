@@ -24,7 +24,8 @@ int RegisterCodexLaunch(void);
 BOOL RegisterCodexLaunchForProcess(pid_t pid, NSString *cwd, NSDictionary *terminal,
     NSTimeInterval launchedAt);
 NSDictionary *CodexLaunchTerminalForThread(NSString *thread, NSDictionary *payload);
-BOOL CodexHasTerminalTitleLaunch(NSString *cwd);
+BOOL CodexHasTerminalTitleLaunch(void);
+NSDictionary *CodexTerminalForRecordedSession(NSDictionary *record);
 
 // Terminal / iTerm2 / Ghostty 按 TTY 精确选择；JetBrains IDE 和 VS Code 家族通过插件/扩展
 // 异步聚焦。YES 表示已执行或已交给插件处理，其他终端在无扩展模式下激活应用。
