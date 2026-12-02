@@ -102,6 +102,8 @@ const fakeAgent = (name) => {
 const runCli = (args, { input = "", agent, extraEnv = {} } = {}) => {
   const result = spawnSync(binary, ["bridge", ...args], {
     input,
+    // Hook 由测试进程代模拟宿主启动，也要脱离运行 npm 的控制终端。
+    detached: args[0] === "hook",
     env: { ...env, ...(agent ? { CC_BRIDGE_AGENT: agent } : {}), ...extraEnv },
     encoding: "utf8"
   });
@@ -1181,7 +1183,11 @@ exit 0
     return { agent: `Claude:${host.pid}`, session };
   });
   await Promise.all(editors.map(({ agent, session }) => new Promise((resolve, reject) => {
-    const child = spawn(binary, ["bridge", "hook"], { env: { ...env, CC_BRIDGE_AGENT: agent, CC_BRIDGE_HOOK: "Claude" }, stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(binary, ["bridge", "hook"], {
+      detached: true,
+      env: { ...env, CC_BRIDGE_AGENT: agent, CC_BRIDGE_HOOK: "Claude" },
+      stdio: ["pipe", "ignore", "ignore"]
+    });
     child.on("error", reject);
     child.on("close", resolve);
     child.stdin.end(JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: repo, tool_name: "Edit", tool_input: { file_path: "shared/a.ts" } }));
