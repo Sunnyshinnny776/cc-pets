@@ -1,5 +1,4 @@
 #import "CCPetsSettingsPage.h"
-#import "CCPetsBridge.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsDiagnosticsPage.h"
 #import "CCPetsFormBuilder.h"
@@ -49,7 +48,7 @@ static void RevealFolder(NSString *path) {
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path isDirectory:YES]];
 }
 
-// 三个设置页共用：控件绑定、按 defaults 回填、监听设置变更。
+// 设置页共用：控件绑定、按 defaults 回填、监听设置变更。
 @interface CCPetsSettingsPageBase ()
 @property(nonatomic) CCPetsFormBuilder *form;
 @property(nonatomic) NSMutableArray<CCPetsSettingsHandler *> *handlers;
@@ -245,6 +244,151 @@ static void RevealFolder(NSString *path) {
 
 #pragma mark - 多账号
 
+static NSPasteboardType const QuotaCardDragType = @"com.universewang.cc-pets.quota-card";
+static const CGFloat QuotaCardGripWidth = 16;
+static const CGFloat QuotaCardGripHitWidth = 20;
+
+@interface CCPetsQuotaOrderTable : NSTableView <NSTableViewDataSource, NSTableViewDelegate>
+@property(nonatomic, copy) NSArray<NSString *> *providerKeys;
+@property(nonatomic, copy) void (^orderChanged)(NSArray<NSString *> *);
+@property(nonatomic, copy) NSString *draggedProviderKey;
+@end
+
+@implementation CCPetsQuotaOrderTable
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.headerView = nil;
+    self.style = NSTableViewStylePlain;
+    self.backgroundColor = NSColor.clearColor;
+    self.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+    self.rowHeight = 26;
+    self.intercellSpacing = NSZeroSize;
+    self.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"provider"];
+    column.width = frame.size.width;
+    [self addTableColumn:column];
+    self.dataSource = self;
+    self.delegate = self;
+    [self registerForDraggedTypes:@[QuotaCardDragType]];
+    [self setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
+    [self setDraggingSourceOperationMask:NSDragOperationNone forLocal:NO];
+    [self setAccessibilityLabel:L(@"Quota Card Order")];
+    return self;
+}
+
+- (void)setProviderKeys:(NSArray<NSString *> *)providerKeys {
+    if ([_providerKeys isEqualToArray:providerKeys]) return;
+    _providerKeys = [providerKeys copy];
+    [self reloadData];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    return (NSInteger)self.providerKeys.count;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    // The icon and label are passive. The table owns the mouse-down that starts a drag.
+    return [super hitTest:point] ? self : nil;
+}
+
+- (NSRect)gripRectForRow:(NSInteger)row {
+    NSRect cell = [self frameOfCellAtColumn:0 row:row];
+    return NSMakeRect(NSMaxX(cell) - QuotaCardGripHitWidth, NSMinY(cell), QuotaCardGripHitWidth, NSHeight(cell));
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (self.providerKeys.count < 2) return;
+    for (NSInteger row = 0; row < (NSInteger)self.providerKeys.count; row++) {
+        [self addCursorRect:[self gripRectForRow:row] cursor:NSCursor.openHandCursor];
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.draggedProviderKey = nil;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    NSInteger row = [self rowAtPoint:point];
+    if (row >= 0 && row < (NSInteger)self.providerKeys.count && NSPointInRect(point, [self gripRectForRow:row])) {
+        self.draggedProviderKey = self.providerKeys[(NSUInteger)row];
+    }
+    [super mouseDown:event];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    self.draggedProviderKey = nil;
+    [super mouseUp:event];
+}
+
+- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    NSString *key = self.providerKeys[(NSUInteger)row];
+    NSString *title = key;
+    for (CCPetsProviderDescriptor *provider in CCPetsProviderDescriptors()) {
+        if ([provider.key isEqualToString:key]) { title = provider.name; break; }
+    }
+    NSImage *icon = [NSImage imageWithSystemSymbolName:@"line.3.horizontal" accessibilityDescription:nil];
+    NSImageView *handle = [NSImageView imageViewWithImage:icon];
+    handle.contentTintColor = CCPetsSecondaryInkColor();
+    NSTextField *name = CCPetsLabel(title, 12, NSFontWeightRegular, CCPetsInkColor());
+    NSStackView *content = [NSStackView stackViewWithViews:@[name, handle]];
+    content.alignment = NSLayoutAttributeCenterY;
+    content.spacing = 8;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView *cell = [NSView new];
+    [cell addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [handle.widthAnchor constraintEqualToConstant:QuotaCardGripWidth],
+        [content.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor],
+        [content.leadingAnchor constraintGreaterThanOrEqualToAnchor:cell.leadingAnchor constant:4],
+        [content.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]
+    ]];
+    return cell;
+}
+
+- (id<NSPasteboardWriting>)tableView:(NSTableView *)tableView pasteboardWriterForRow:(NSInteger)row {
+    if (self.providerKeys.count < 2 || row < 0 || row >= (NSInteger)self.providerKeys.count) return nil;
+    NSString *key = self.providerKeys[(NSUInteger)row];
+    if (![key isEqualToString:self.draggedProviderKey]) return nil;
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    [item setString:key forType:QuotaCardDragType];
+    return item;
+}
+
+- (void)tableView:(NSTableView *)tableView draggingSession:(NSDraggingSession *)session
+    endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
+    self.draggedProviderKey = nil;
+}
+
+- (NSDragOperation)tableView:(NSTableView *)tableView validateDrop:(id<NSDraggingInfo>)info
+    proposedRow:(NSInteger)row proposedDropOperation:(NSTableViewDropOperation)operation {
+    if (info.draggingSource != self || row < 0 || row > (NSInteger)self.providerKeys.count) return NSDragOperationNone;
+    if (operation == NSTableViewDropOn && row < (NSInteger)self.providerKeys.count) {
+        NSPoint location = [self convertPoint:info.draggingLocation fromView:nil];
+        if (location.y > NSMidY([self rectOfRow:row])) row++;
+    }
+    [self setDropRow:row dropOperation:NSTableViewDropAbove];
+    return NSDragOperationMove;
+}
+
+- (BOOL)tableView:(NSTableView *)tableView acceptDrop:(id<NSDraggingInfo>)info row:(NSInteger)row
+    dropOperation:(NSTableViewDropOperation)operation {
+    if (info.draggingSource != self || operation != NSTableViewDropAbove || row < 0 ||
+        row > (NSInteger)self.providerKeys.count) return NO;
+    NSString *key = [info.draggingPasteboard stringForType:QuotaCardDragType];
+    NSUInteger source = key ? [self.providerKeys indexOfObject:key] : NSNotFound;
+    if (source == NSNotFound) return NO;
+    NSUInteger destination = (NSUInteger)row;
+    if (destination > source) destination--;
+    if (destination == source) return YES;
+    NSMutableArray<NSString *> *order = [self.providerKeys mutableCopy];
+    [order removeObjectAtIndex:source];
+    [order insertObject:key atIndex:destination];
+    if (self.orderChanged) self.orderChanged(order);
+    return YES;
+}
+
+@end
+
 @interface CCPetsAccountsPage ()
 // 上次建页时的账号与集成状态；没变就不重建，免得切页、回到前台时整页闪一下。
 @property(nonatomic, copy) NSArray<NSDictionary *> *entries;
@@ -261,11 +405,13 @@ static void RevealFolder(NSString *path) {
 }
 
 - (NSString *)pageSubtitle {
-    return L(@"Add and manage Claude and Codex Homes.");
+    return L(@"Add and manage Agent Homes.");
 }
 
 - (void)loadView {
     [super loadView];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
+        name:CCPetsWorkbenchQuotasDidChangeNotification object:nil];
     // 集成状态还取决于 CC Bridge 开关和各 Home 的配置文件：诊断修复、命令行改动之后回到 App 时也要重读。
     for (NSNotificationName name in @[CCPetsProfilesDidChangeNotification, CCPetsDiagnosticsDidChangeNotification,
         NSApplicationDidBecomeActiveNotification]) {
@@ -285,11 +431,15 @@ static void RevealFolder(NSString *path) {
         self.needsRebuild = YES;
         return;
     }
-    if ([self.entries isEqualToArray:[self currentEntries]]) return;
+    if ([self.entries isEqualToArray:[self currentEntries]]) {
+        [self reloadValues];
+        return;
+    }
     [self.handlers removeAllObjects];
     [self.reloaders removeAllObjects];
     [self.form removeAllContent];
     [self buildContent];
+    [self reloadValues];
 }
 
 - (NSArray<NSDictionary *> *)currentEntries {
@@ -340,6 +490,78 @@ static void RevealFolder(NSString *path) {
     return button;
 }
 
+- (NSView *)quotaCardOrderRow {
+    __weak typeof(self) weakSelf = self;
+    CCPetsQuotaOrderTable *table = [[CCPetsQuotaOrderTable alloc] initWithFrame:NSMakeRect(0, 0, 150, 26)];
+    table.autoresizingMask = NSViewWidthSizable;
+    table.orderChanged = ^(NSArray<NSString *> *order) { [weakSelf.actions updateQuotaCardOrder:order]; };
+
+    NSScrollView *list = [NSScrollView new];
+    list.drawsBackground = NO;
+    list.hasVerticalScroller = NO;
+    list.documentView = table;
+    [list.widthAnchor constraintEqualToConstant:150].active = YES;
+    NSLayoutConstraint *height = [list.heightAnchor constraintEqualToConstant:table.rowHeight];
+    height.active = YES;
+
+    [self.reloaders addObject:^{
+        table.providerKeys = [weakSelf.actions quotaCardOrderForSettings] ?: @[];
+        height.constant = MAX(1, table.providerKeys.count) * table.rowHeight;
+        [table setFrameSize:NSMakeSize(table.frame.size.width, height.constant)];
+    }];
+    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order") controls:@[list]];
+}
+
+// 仅在用量模式不可切换时显示 API 认证说明。
+- (NSTextField *)subtitleLabelInRow:(NSView *)row {
+    NSStackView *stack = (NSStackView *)row;
+    NSStackView *titles = (NSStackView *)stack.arrangedSubviews.firstObject;
+    if (![titles isKindOfClass:NSStackView.class]) return nil;
+    return (NSTextField *)titles.arrangedSubviews.lastObject;
+}
+
+- (void)addHoverPanelForProfiles:(NSArray<NSDictionary *> *)profiles {
+    __weak typeof(self) weakSelf = self;
+    // 悬停面板：每家一个胶囊，点一下在订阅额度和 Token 用量之间切换，和右键菜单同一个样子。
+    [self.form addGroupTitle:L(@"Hover Panel") note:L(@"Click a pill to switch")];
+    NSMutableArray<NSView *> *panelRows = [NSMutableArray array];
+    for (NSDictionary *profile in profiles) {
+        NSString *provider = CCPetsProviderForProfileProvider(profile[@"provider"]).name ?: profile[@"provider"];
+        NSString *name = profile[@"displayName"] ?: provider;
+        if ([profile[@"provider"] isEqual:CCPetsProfileProviderAntigravity]) {
+            name = CCPetsProfileIsOfficialDefault(profile) && ![profile[@"customName"] boolValue]
+                ? @"Antigravity CLI" : [NSString stringWithFormat:@"Antigravity CLI · %@", name];
+        }
+        CCPetsPillButton *pill = [CCPetsPillButton new];
+        [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
+        NSLayoutConstraint *minimumHeight = nil;
+        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:L(@"API authentication: usage display is fixed to API.")
+            controls:@[pill] minimumHeightConstraint:&minimumHeight];
+        NSTextField *detail = [self subtitleLabelInRow:row];
+        [self bind:pill to:^(id sender) {
+            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
+            if (!current || !CCPetsProfileCanSwitchUsageMode(current)) return;
+            BOOL api = CCPetsProfileShowsAPIUsage(current);
+            if (current[@"id"]) [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forProfileID:current[@"id"]];
+            else [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forKey:CCPetsUsageModePreferenceKey(current)];
+        }];
+        [self.reloaders addObject:^{
+            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
+            BOOL api = current && CCPetsProfileShowsAPIUsage(current);
+            pill.enabled = current && CCPetsProfileCanSwitchUsageMode(current);
+            pill.toolTip = pill.enabled ? nil : L(@"API authentication: usage display is fixed to API.");
+            pill.title = api ? L(@"API") : L(@"Plan");
+            // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
+            pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
+            detail.hidden = pill.enabled;
+            minimumHeight.constant = pill.enabled ? 40 : 48;
+        }];
+        [panelRows addObject:row];
+    }
+    [panelRows addObject:[self quotaCardOrderRow]];
+    [self.form addGroupWithTitle:nil rows:panelRows footer:nil];
+}
+
 - (void)buildContent {
     __weak typeof(self) weakSelf = self;
     [self.form setAccessoryViews:@[
@@ -353,8 +575,8 @@ static void RevealFolder(NSString *path) {
             [CCPetsFormBuilder rowWithTitle:L(@"No Agent accounts detected")
                 subtitle:L(@"Use the buttons above to add an existing Agent Home.") controls:@[]]
         ] footer:nil];
-        return;
     }
+    NSMutableArray<NSDictionary *> *usageProfiles = [NSMutableArray array];
     NSArray<NSString *> *providers = @[CCPetsProfileProviderClaude, CCPetsProfileProviderCodex, CCPetsProfileProviderAntigravity];
     NSDictionary<NSString *, NSString *> *titles = @{CCPetsProfileProviderClaude: @"Claude", CCPetsProfileProviderCodex: @"Codex",
         CCPetsProfileProviderAntigravity: @"Antigravity CLI"};
@@ -363,6 +585,7 @@ static void RevealFolder(NSString *path) {
         for (NSDictionary *entry in self.entries) {
             NSDictionary *profile = entry[@"profile"];
             if (![profile[@"provider"] isEqualToString:provider]) continue;
+            [usageProfiles addObject:profile];
             NSString *state = entry[@"state"];
             NSColor *color = [state isEqualToString:CCPetsProfileStateIntegrated]
                 ? CCPetsSecondaryInkColor() : NSColor.systemOrangeColor;
@@ -373,8 +596,13 @@ static void RevealFolder(NSString *path) {
             row.toolTip = profile[@"home"];
             [rows addObject:row];
         }
-        if (rows.count > 0) [self.form addGroupWithTitle:titles[provider] rows:rows footer:nil];
+        if (rows.count > 0) {
+            [self.form addGroupWithTitle:titles[provider] rows:rows footer:nil];
+        } else if (![provider isEqualToString:CCPetsProfileProviderAntigravity]) {
+            [usageProfiles addObject:@{@"provider": provider}];
+        }
     }
+    [self addHoverPanelForProfiles:usageProfiles];
 }
 
 @end
@@ -407,10 +635,6 @@ static const NSUInteger PetPickerColumns = 4;
     return L(@"Pet");
 }
 
-- (NSString *)pageSubtitle {
-    return L(@"Pick the pet that lives on your desktop, its size, how chatty it is and how it reacts when poked.");
-}
-
 - (void)loadView {
     self.petTiles = [NSMutableDictionary dictionary];
     self.petSprites = [NSMutableDictionary dictionary];
@@ -418,6 +642,7 @@ static const NSUInteger PetPickerColumns = 4;
     self.petDeleteButtons = [NSMutableDictionary dictionary];
     self.petDeleteItems = [NSMutableDictionary dictionary];
     [super loadView];
+    self.form.subtitleLabel.hidden = YES;
     self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
     self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets")]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
@@ -805,184 +1030,33 @@ static const NSUInteger PetPickerColumns = 4;
     return L(@"Alerts");
 }
 
-- (NSString *)pageSubtitle {
-    return L(@"When to interrupt you: system notifications, the status card and message badges.");
-}
-
 - (void)buildContent {
+    self.form.subtitleLabel.hidden = YES;
     [self.form addGroupWithTitle:L(@"Notifications") rows:@[
-        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:L(@"An Agent is stuck on a permission prompt")
+        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:nil
             key:NotificationApprovalKey],
         [self notificationRowWithTitle:L(@"Task failed") subtitle:nil key:NotificationFailureKey],
         [self notificationRowWithTitle:L(@"Task done") subtitle:nil key:NotificationCompletionKey],
-        [self notificationRowWithTitle:L(@"Stalled") subtitle:L(@"The same step has been running too long")
+        [self notificationRowWithTitle:L(@"Stalled") subtitle:nil
             key:NotificationStallKey],
     ] footer:nil];
 
-    // CC Bridge 这里只放只影响桌宠的两项；启用和免审批会改 Claude Code / Codex 的配置，仍在右键菜单里。
     [self.form addGroupWithTitle:L(@"Desktop Status Card") rows:@[
-        [self switchRowWithTitle:L(@"Show Status Card") subtitle:L(@"The card next to the pet while an Agent is working")
+        [self switchRowWithTitle:L(@"Show Status Card") subtitle:nil
             key:StatusBubbleExpandedKey
             apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateStatusBubbleExpanded:enabled]; }],
-        [self switchRowWithTitle:L(@"CC Bridge unread badge") subtitle:nil key:BridgeBadgeEnabledKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateBridgeBadgeEnabled:enabled]; }],
-        [self notificationRowWithTitle:L(@"CC Bridge message notifications")
-            subtitle:L(@"Only who sent it to whom, never the message") key:BridgeNotificationKey],
-    ] footer:L(@"Enabling CC Bridge, auto-approve and other options that change Claude Code / Codex settings stay in the pet's right-click menu.")];
+        [CCPetsFormBuilder rowWithTitle:L(@"Pet alerts") controls:@[
+            [self smallButtonWithTitle:L(@"Manage Bridge alerts…") action:^{ [CCPetsMainWindowController presentBridgeSettings]; }]
+        ]],
+    ] footer:nil];
 }
 
 @end
 
 #pragma mark - 通用
 
-static NSPasteboardType const QuotaCardDragType = @"com.universewang.cc-pets.quota-card";
-static const CGFloat QuotaCardGripWidth = 16;
-static const CGFloat QuotaCardGripHitWidth = 20;
-
-@interface CCPetsQuotaOrderTable : NSTableView <NSTableViewDataSource, NSTableViewDelegate>
-@property(nonatomic, copy) NSArray<NSString *> *providerKeys;
-@property(nonatomic, copy) void (^orderChanged)(NSArray<NSString *> *);
-@property(nonatomic, copy) NSString *draggedProviderKey;
-@end
-
-@implementation CCPetsQuotaOrderTable
-
-- (instancetype)initWithFrame:(NSRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
-    self.headerView = nil;
-    self.style = NSTableViewStylePlain;
-    self.backgroundColor = NSColor.clearColor;
-    self.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
-    self.rowHeight = 26;
-    self.intercellSpacing = NSZeroSize;
-    self.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
-    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"provider"];
-    column.width = frame.size.width;
-    [self addTableColumn:column];
-    self.dataSource = self;
-    self.delegate = self;
-    [self registerForDraggedTypes:@[QuotaCardDragType]];
-    [self setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
-    [self setDraggingSourceOperationMask:NSDragOperationNone forLocal:NO];
-    [self setAccessibilityLabel:L(@"Quota Card Order")];
-    return self;
-}
-
-- (void)setProviderKeys:(NSArray<NSString *> *)providerKeys {
-    if ([_providerKeys isEqualToArray:providerKeys]) return;
-    _providerKeys = [providerKeys copy];
-    [self reloadData];
-}
-
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
-    return (NSInteger)self.providerKeys.count;
-}
-
-- (NSView *)hitTest:(NSPoint)point {
-    // The icon and label are passive. The table owns the mouse-down that starts a drag.
-    return [super hitTest:point] ? self : nil;
-}
-
-- (NSRect)gripRectForRow:(NSInteger)row {
-    NSRect cell = [self frameOfCellAtColumn:0 row:row];
-    return NSMakeRect(NSMaxX(cell) - QuotaCardGripHitWidth, NSMinY(cell), QuotaCardGripHitWidth, NSHeight(cell));
-}
-
-- (void)resetCursorRects {
-    [super resetCursorRects];
-    if (self.providerKeys.count < 2) return;
-    for (NSInteger row = 0; row < (NSInteger)self.providerKeys.count; row++) {
-        [self addCursorRect:[self gripRectForRow:row] cursor:NSCursor.openHandCursor];
-    }
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    self.draggedProviderKey = nil;
-    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    NSInteger row = [self rowAtPoint:point];
-    if (row >= 0 && row < (NSInteger)self.providerKeys.count && NSPointInRect(point, [self gripRectForRow:row])) {
-        self.draggedProviderKey = self.providerKeys[(NSUInteger)row];
-    }
-    [super mouseDown:event];
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    self.draggedProviderKey = nil;
-    [super mouseUp:event];
-}
-
-- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    NSString *key = self.providerKeys[(NSUInteger)row];
-    NSString *title = key;
-    for (CCPetsProviderDescriptor *provider in CCPetsProviderDescriptors()) {
-        if ([provider.key isEqualToString:key]) { title = provider.name; break; }
-    }
-    NSImage *icon = [NSImage imageWithSystemSymbolName:@"line.3.horizontal" accessibilityDescription:nil];
-    NSImageView *handle = [NSImageView imageViewWithImage:icon];
-    handle.contentTintColor = CCPetsSecondaryInkColor();
-    NSTextField *name = CCPetsLabel(title, 12, NSFontWeightRegular, CCPetsInkColor());
-    NSStackView *content = [NSStackView stackViewWithViews:@[name, handle]];
-    content.alignment = NSLayoutAttributeCenterY;
-    content.spacing = 8;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    NSView *cell = [NSView new];
-    [cell addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [handle.widthAnchor constraintEqualToConstant:QuotaCardGripWidth],
-        [content.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor],
-        [content.leadingAnchor constraintGreaterThanOrEqualToAnchor:cell.leadingAnchor constant:4],
-        [content.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]
-    ]];
-    return cell;
-}
-
-- (id<NSPasteboardWriting>)tableView:(NSTableView *)tableView pasteboardWriterForRow:(NSInteger)row {
-    if (self.providerKeys.count < 2 || row < 0 || row >= (NSInteger)self.providerKeys.count) return nil;
-    NSString *key = self.providerKeys[(NSUInteger)row];
-    if (![key isEqualToString:self.draggedProviderKey]) return nil;
-    NSPasteboardItem *item = [NSPasteboardItem new];
-    [item setString:key forType:QuotaCardDragType];
-    return item;
-}
-
-- (void)tableView:(NSTableView *)tableView draggingSession:(NSDraggingSession *)session
-    endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
-    self.draggedProviderKey = nil;
-}
-
-- (NSDragOperation)tableView:(NSTableView *)tableView validateDrop:(id<NSDraggingInfo>)info
-    proposedRow:(NSInteger)row proposedDropOperation:(NSTableViewDropOperation)operation {
-    if (info.draggingSource != self || row < 0 || row > (NSInteger)self.providerKeys.count) return NSDragOperationNone;
-    if (operation == NSTableViewDropOn && row < (NSInteger)self.providerKeys.count) {
-        NSPoint location = [self convertPoint:info.draggingLocation fromView:nil];
-        if (location.y > NSMidY([self rectOfRow:row])) row++;
-    }
-    [self setDropRow:row dropOperation:NSTableViewDropAbove];
-    return NSDragOperationMove;
-}
-
-- (BOOL)tableView:(NSTableView *)tableView acceptDrop:(id<NSDraggingInfo>)info row:(NSInteger)row
-    dropOperation:(NSTableViewDropOperation)operation {
-    if (info.draggingSource != self || operation != NSTableViewDropAbove || row < 0 ||
-        row > (NSInteger)self.providerKeys.count) return NO;
-    NSString *key = [info.draggingPasteboard stringForType:QuotaCardDragType];
-    NSUInteger source = key ? [self.providerKeys indexOfObject:key] : NSNotFound;
-    if (source == NSNotFound) return NO;
-    NSUInteger destination = (NSUInteger)row;
-    if (destination > source) destination--;
-    if (destination == source) return YES;
-    NSMutableArray<NSString *> *order = [self.providerKeys mutableCopy];
-    [order removeObjectAtIndex:source];
-    [order insertObject:key atIndex:destination];
-    if (self.orderChanged) self.orderChanged(order);
-    return YES;
-}
-
-@end
-
 @interface CCPetsGeneralPage ()
 @property(nonatomic) CCPetsGlassView *glassPreview;
-@property(nonatomic, copy) NSArray<NSDictionary *> *usageProfiles;
 // 终端跳转只用一张卡片，行随检测结果重建；未运行 / 不支持的折叠到末尾一行。
 @property(nonatomic) NSView *terminalJumpCard;
 @property(nonatomic) BOOL terminalJumpShowAll;
@@ -993,14 +1067,6 @@ static const CGFloat QuotaCardGripHitWidth = 20;
 
 // 汇总预览外的玻璃：被拉宽时圆角跟着内容一起等比放大，和真实面板的比例一致。
 @implementation CCPetsGeneralPage
-
-- (void)loadView {
-    [super loadView];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
-        name:CCPetsProfilesDidChangeNotification object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
-        name:CCPetsWorkbenchQuotasDidChangeNotification object:nil];
-}
 
 - (void)viewWillAppear {
     [super viewWillAppear];
@@ -1300,50 +1366,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
     [CCPetsFormBuilder replaceRowsInCard:self.terminalJumpCard withRows:rows];
 }
 
-- (NSArray<NSDictionary *> *)currentUsageProfiles {
-    NSMutableArray<NSDictionary *> *profiles = [NSMutableArray array];
-    for (NSString *provider in @[@"claude", @"codex"]) {
-        NSArray *registered = CCPetsProfilesForProvider(provider);
-        [profiles addObjectsFromArray:registered.count > 0 ? registered : @[@{@"provider": provider}]];
-    }
-    [profiles addObjectsFromArray:CCPetsProfilesForProvider(CCPetsProfileProviderAntigravity)];
-    return profiles.copy;
-}
-
-- (NSView *)quotaCardOrderRow {
-    __weak typeof(self) weakSelf = self;
-    CCPetsQuotaOrderTable *table = [[CCPetsQuotaOrderTable alloc] initWithFrame:NSMakeRect(0, 0, 150, 26)];
-    table.autoresizingMask = NSViewWidthSizable;
-    table.orderChanged = ^(NSArray<NSString *> *order) { [weakSelf.actions updateQuotaCardOrder:order]; };
-
-    NSScrollView *list = [NSScrollView new];
-    list.drawsBackground = NO;
-    list.hasVerticalScroller = NO;
-    list.documentView = table;
-    [list.widthAnchor constraintEqualToConstant:150].active = YES;
-    NSLayoutConstraint *height = [list.heightAnchor constraintEqualToConstant:table.rowHeight];
-    height.active = YES;
-
-    [self.reloaders addObject:^{
-        table.providerKeys = [weakSelf.actions quotaCardOrderForSettings] ?: @[];
-        height.constant = MAX(1, table.providerKeys.count) * table.rowHeight;
-        [table setFrameSize:NSMakeSize(table.frame.size.width, height.constant)];
-    }];
-    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order")
-        subtitle:L(@"Drag to reorder cards in the hover panel") controls:@[list]];
-}
-
-- (void)reloadValues {
-    if (![self.usageProfiles isEqualToArray:[self currentUsageProfiles]]) {
-        // 新增、移除、改名或重新定位账号后重建行，同时释放旧控件的闭包。
-        [self.handlers removeAllObjects];
-        [self.reloaders removeAllObjects];
-        [self.form removeAllContent];
-        [self buildContent];
-    }
-    [super reloadValues];
-}
-
 - (NSString *)pageTitle {
     return L(@"Settings");
 }
@@ -1547,80 +1569,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         @[L(@"System Default"), @"system"], @[L(@"Light"), @"light"], @[L(@"Dark"), @"dark"]]
         selected:^id { return CCPetsMainWindowAppearancePreference(); }
         action:^(NSString *value) { CCPetsPrefSetObject(CCPetsMainWindowAppearanceKey, value); }];
-    [self.form addGroupWithTitle:nil rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Language") controls:@[language]],
-        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance")
-            subtitle:L(@"Only this window; the pet's panels follow Panel Appearance above") controls:@[appearance]],
-    ] footer:nil];
-
-    // 显示位置：桌宠、菜单栏图标或两者都要。仅菜单栏时状态卡、气泡和悬停面板都不出现。
-    NSSegmentedControl *displayMode = [self segmentedWithOptions:@[
-        @[L(@"Desktop Pet"), CCPetsDisplayModePet], @[L(@"Pet + Menu Bar"), CCPetsDisplayModeBoth],
-        @[L(@"Menu Bar Only"), CCPetsDisplayModeMenuBar]]
-        selected:^id { return CCPetsDisplayMode(); }
-        action:^(NSString *value) { [weakSelf.actions updateDisplayMode:value]; }];
-    [self.form addGroupWithTitle:L(@"Show In") rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Display")
-            subtitle:L(@"Menu bar only hides the pet, its status card, speech and hover panel; notifications still work")
-            controls:@[displayMode]],
-        [self switchRowWithTitle:L(@"Quota in Menu Bar")
-            subtitle:L(@"Lowest 5-hour quota left; orange at 20% or below, red at 10%")
-            key:CCPetsMenuBarShowsPercentKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateMenuBarShowsPercent:enabled]; }],
-    ] footer:nil];
-
-    [self.form addGroupWithTitle:L(@"Launch Protection") rows:@[
-        [self switchRowWithTitle:@"Shadowrocket"
-            subtitle:L(@"Check official Claude and Codex endpoints. Antigravity checks the VPN connection.")
-            key:CCPetsShadowrocketLaunchCheckKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
-                CCPetsPrefSetBool(CCPetsShadowrocketLaunchCheckKey, enabled);
-            }],
-        [self switchRowWithTitle:L(@"Strict Routing")
-            subtitle:L(@"When Shadowrocket protection is on, block Claude and Codex if their endpoint cannot be determined.")
-            key:CCPetsLaunchProtectionStrictRoutingKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
-                CCPetsPrefSetBool(CCPetsLaunchProtectionStrictRoutingKey, enabled);
-            }],
-    ] footer:nil];
-
-    // 悬停面板：每家一个胶囊，点一下在订阅额度和 Token 用量之间切换，和右键菜单同一个样子。
-    [self.form addGroupTitle:L(@"Hover Panel") note:L(@"Click a pill to switch")];
-    NSMutableArray<NSView *> *panelRows = [NSMutableArray array];
-    self.usageProfiles = [self currentUsageProfiles];
-    for (NSDictionary *profile in self.usageProfiles) {
-        NSString *provider = CCPetsProviderForProfileProvider(profile[@"provider"]).name ?: profile[@"provider"];
-        NSString *name = profile[@"displayName"] ?: provider;
-        if ([profile[@"provider"] isEqual:CCPetsProfileProviderAntigravity]) {
-            name = CCPetsProfileIsOfficialDefault(profile) && ![profile[@"customName"] boolValue]
-                ? @"Antigravity CLI" : [NSString stringWithFormat:@"Antigravity CLI · %@", name];
-        }
-        CCPetsPillButton *pill = [CCPetsPillButton new];
-        [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
-        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:@" " controls:@[pill]];
-        NSTextField *detail = [self subtitleLabelInRow:row];
-        [self bind:pill to:^(id sender) {
-            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
-            if (!current || !CCPetsProfileCanSwitchUsageMode(current)) return;
-            BOOL api = CCPetsProfileShowsAPIUsage(current);
-            if (current[@"id"]) [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forProfileID:current[@"id"]];
-            else [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forKey:CCPetsUsageModePreferenceKey(current)];
-        }];
-        [self.reloaders addObject:^{
-            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
-            BOOL api = current && CCPetsProfileShowsAPIUsage(current);
-            pill.enabled = current && CCPetsProfileCanSwitchUsageMode(current);
-            pill.toolTip = pill.enabled ? nil : L(@"API authentication: usage display is fixed to API.");
-            pill.title = api ? L(@"API") : L(@"Plan");
-            // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
-            pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
-            detail.stringValue = !pill.enabled ? L(@"API authentication: usage display is fixed to API.")
-                : (api ? L(@"Token usage: today's new and cached tokens")
-                    : L(@"Plan quota: what's left of the 5-hour and weekly limits"));
-        }];
-        [panelRows addObject:row];
-    }
-    [panelRows addObject:[self quotaCardOrderRow]];
     // 三项可以任意组合：用"可多选"的分段控件，一行放得下，也和上面的分段控件一个样子。
     NSArray<NSString *> *metricKeys = @[SystemCPUEnabledKey, SystemTemperatureEnabledKey, SystemMemoryEnabledKey];
     NSSegmentedControl *metrics = [NSSegmentedControl segmentedControlWithLabels:@[@"CPU", L(@"Temperature"), L(@"Memory")]
@@ -1638,12 +1586,44 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
             [metrics setSelected:CCPetsPrefBool(metricKeys[index]) forSegment:(NSInteger)index];
         }
     }];
-    [panelRows insertObject:[CCPetsFormBuilder rowWithTitle:L(@"System Status") controls:@[metrics]] atIndex:0];
-    [self.form addGroupWithTitle:nil rows:panelRows footer:nil];
+    [self.form addGroupWithTitle:nil rows:@[
+        [CCPetsFormBuilder rowWithTitle:L(@"Language") controls:@[language]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance") controls:@[appearance]],
+        [CCPetsFormBuilder rowWithTitle:L(@"System Status") controls:@[metrics]],
+    ] footer:nil];
+
+    // 显示位置：桌宠、菜单栏图标或两者都要。仅菜单栏时状态卡、气泡和悬停面板都不出现。
+    NSSegmentedControl *displayMode = [self segmentedWithOptions:@[
+        @[L(@"Desktop Pet"), CCPetsDisplayModePet], @[L(@"Pet + Menu Bar"), CCPetsDisplayModeBoth],
+        @[L(@"Menu Bar Only"), CCPetsDisplayModeMenuBar]]
+        selected:^id { return CCPetsDisplayMode(); }
+        action:^(NSString *value) { [weakSelf.actions updateDisplayMode:value]; }];
+    [self.form addGroupWithTitle:L(@"Show In") rows:@[
+        [CCPetsFormBuilder rowWithTitle:L(@"Display") controls:@[displayMode]],
+        [self switchRowWithTitle:L(@"Quota in Menu Bar")
+            subtitle:nil
+            key:CCPetsMenuBarShowsPercentKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateMenuBarShowsPercent:enabled]; }],
+    ] footer:nil];
+
+    [self.form addGroupWithTitle:L(@"Launch Protection") rows:@[
+        [self switchRowWithTitle:@"Shadowrocket"
+            subtitle:nil
+            key:CCPetsShadowrocketLaunchCheckKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
+                CCPetsPrefSetBool(CCPetsShadowrocketLaunchCheckKey, enabled);
+            }],
+        [self switchRowWithTitle:L(@"Strict Routing")
+            subtitle:nil
+            key:CCPetsLaunchProtectionStrictRoutingKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
+                CCPetsPrefSetBool(CCPetsLaunchProtectionStrictRoutingKey, enabled);
+            }],
+    ] footer:nil];
 
     // 终端跳转：一张卡片，行在 refreshIDEIntegration 拿到检测结果后填入。
     [self.form addGroupTitle:L(@"Terminal Jump") note:L(@"Click an agent card to return to its terminal")
-        info:L(@"Terminal, iTerm2 and Ghostty are located by TTY through AppleScript and need CC Pets allowed under System Settings → Privacy & Security → Automation. JetBrains IDEs need the CC Pets Terminal plugin (2026.2 / 2026.3, local Reworked terminal), installed in each IDE separately. VS Code and its forks such as Cursor and Windsurf need the CC Pets Terminal extension, installed in each app separately; remote windows are not supported. Other terminals such as Warp are only brought forward.")];
+        info:L(@"Click the pet’s status bubble to jump to its terminal. Install the required plugin to enable this feature.")];
     NSView *checking = [CCPetsFormBuilder rowWithTitle:L(@"Checking…") controls:@[]];
     self.terminalJumpCard = [self.form addGroupWithTitle:nil rows:@[checking] footer:nil];
     self.terminalJumpSnapshot = nil;
@@ -1656,14 +1636,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
 
 - (NSString *)displayPath:(NSString *)path {
     return path.stringByAbbreviatingWithTildeInPath;
-}
-
-// rowWithTitle:subtitle: 里的说明标签，胶囊切换时要跟着改文字。
-- (NSTextField *)subtitleLabelInRow:(NSView *)row {
-    NSStackView *stack = (NSStackView *)row;
-    NSStackView *titles = (NSStackView *)stack.arrangedSubviews.firstObject;
-    if (![titles isKindOfClass:NSStackView.class]) return nil;
-    return (NSTextField *)titles.arrangedSubviews.lastObject;
 }
 
 // level 是实际不透明度百分比（0–45）。

@@ -136,7 +136,7 @@ marked_event_count() {
 # 文件挪目录时这里的断言和 harness 编译命令都不用改。取值一律写 ${PET_SRC[名字]:?}，
 # 文件名写错或文件被删会直接报错退出，而不是让 grep 拿空路径静默放过。
 PET_SOURCE_DIR="${PROJECT_DIR}/Sources/CCPets"
-PET_SOURCES=("${PET_SOURCE_DIR}"/**/*.m(N) "${PET_SOURCE_DIR}"/**/*.h(N))
+PET_SOURCES=("${PET_SOURCE_DIR}"/**/*.(m|c|h)(N))
 if (( ${#PET_SOURCES[@]} == 0 )); then
   print -u2 "找不到任何 Objective-C 源文件"
   exit 1
@@ -167,21 +167,19 @@ if find "${PROJECT_DIR}/.build/release" \
 fi
 print "空素材目录构建测试通过"
 
-# main.m 拆成多个模块后，package.json 的 files 若仍只列 main.m，发布包会缺源文件、
-# 用户安装时 build.sh 直接失败。本地开发从工作树构建，看不出这个问题。
-# --ignore-scripts 是必须的：prepack 就是 npm test，否则会递归调用自己。
+# npm 包直接安装预构建产物，必须含签名资源，且不能走源码构建分支。
 NPM_CACHE_TMP="$(mktemp -d /tmp/cc-pets-npm-cache-test.XXXXXX)"
 PACK_LIST="$(cd "${PROJECT_DIR}" && env npm_config_cache="${NPM_CACHE_TMP}" \
   npm pack --dry-run --json --ignore-scripts 2>/dev/null)"
-for source_file in "${PET_SOURCES[@]}"; do
-  relative="${source_file#${PROJECT_DIR}/}"
-  if ! print -r -- "${PACK_LIST}" | grep -Fq "\"${relative}\""; then
-    print -u2 "发布包缺少源文件 ${relative}；检查 package.json 的 files 字段"
-    exit 1
-  fi
-done
-# 构建期资源同理：build.sh 会从 Resources/ 拷贝，漏进 files 白名单的话本地构建照样绿，
-# 用户 npm install 时才在 cp 那一步炸掉。files 是逐个文件列的，新加资源极易漏。
+print -r -- "${PACK_LIST}" | node -e '
+  const [pkg] = Object.values(JSON.parse(require("fs").readFileSync(0, "utf8")));
+  const files = new Set(pkg.files.map(f => f.path));
+  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh"]) {
+    if (!files.has(path)) throw Error("Missing from npm package: " + path);
+  }
+  if (files.has("Sources/CCPets/App/main.m")) throw Error("npm package would compile on install");
+  if (files.has(".build/release/cc-pets")) throw Error("npm package includes a development build");
+'
 for resource_file in "${PROJECT_DIR}"/Resources/*(N.) "${PROJECT_DIR}"/Resources/*.lproj/*(N.); do
   relative="${resource_file#${PROJECT_DIR}/}"
   if ! print -r -- "${PACK_LIST}" | grep -Fq "\"${relative}\""; then
@@ -189,9 +187,15 @@ for resource_file in "${PROJECT_DIR}"/Resources/*(N.) "${PROJECT_DIR}"/Resources
     exit 1
   fi
 done
-print "发布包源文件完整性测试通过"
+print "发布包运行文件完整性测试通过"
 "${PROJECT_DIR}/scripts/build.sh"
 [[ -x "${PROJECT_DIR}/.build/release/cc-pets" ]]
+[[ -x "${PROJECT_DIR}/.build/release/cc-pets-remote" ]]
+"${PROJECT_DIR}/.build/release/cc-pets" bridge slack --help >/dev/null
+if "${PROJECT_DIR}/.build/release/cc-pets-remote" slack connect --help 2>/dev/null; then
+  print -u2 "Slack helper accepted an unrelated parent"
+  exit 1
+fi
 [[ -x "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/MacOS/cc-pets" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Info.plist")" == "CC Pets" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Info.plist")" == "com.universewang.cc-pets" ]]
@@ -234,6 +238,10 @@ APP_INSTALL_TMP="$(mktemp -d /tmp/cc-pets-app-install-test.XXXXXX)"
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" "${PROJECT_DIR}/scripts/install-app.sh" >/dev/null
 INSTALLED_APP="${APP_INSTALL_TMP}/Applications/CC Pets.app"
 [[ -x "${INSTALLED_APP}/Contents/MacOS/cc-pets" ]]
+installed_hash="$(/usr/bin/codesign -dv --verbose=4 "$INSTALLED_APP" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
+installed_pair="${INSTALLED_APP:h}/.cc-pets-remote/$installed_hash"
+[[ -x "$installed_pair/current/cc-pets-remote" ]]
+env -u SLACK_BOT_TOKEN SLACK_APP_TOKEN=fixture "$INSTALLED_APP/Contents/MacOS/cc-pets" bridge slack --help >/dev/null
 [[ -f "${INSTALLED_APP}/Contents/Resources/AppIcon.icns" ]]
 if find "${INSTALLED_APP}/Contents/MacOS" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .; then
   print -u2 "应用可执行目录不应包含精灵图"
@@ -242,7 +250,7 @@ fi
 find "${INSTALLED_APP}/Contents/Resources" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" CC_PETS_SKIP_APP_STOP=1 \
   "${PROJECT_DIR}/scripts/uninstall-app.sh" >/dev/null
-[[ ! -e "${INSTALLED_APP}" ]]
+[[ ! -e "${INSTALLED_APP}" && ! -e "$installed_pair" ]]
 print "用户级应用安装与显式卸载测试通过"
 
 UPDATER_TMP="$(mktemp -d /tmp/cc-pets-updater-test.XXXXXX)"
@@ -1556,7 +1564,7 @@ doctor_env "${PROJECT_DIR}/bin/cc-pets" paths --json | node -e 'JSON.parse(requi
 # ---- cc-pets open：从终端打开主窗口 ----
 # 帮助里有；页面参数在发通知 / 拉起 App 之前就校验，拼错的页面不该启动任何东西。
 "${PROJECT_DIR}/bin/cc-pets" --help | grep -q "cc-pets open"
-for page in overview sessions usage pet alerts general diagnostics; do
+for page in overview sessions bridge usage pet alerts general diagnostics; do
   doctor_env "${PROJECT_DIR}/.build/release/cc-pets" open --help | grep -q "${page}"
 done
 if doctor_env "${PROJECT_DIR}/.build/release/cc-pets" open no-such-page >/dev/null 2>&1; then
@@ -1593,17 +1601,24 @@ grep -A8 'applicationShouldHandleReopen' "${PET_SRC[CCPetsAppDelegate.m]:?}" \
 grep -q "CCPetsOpenWindowNotificationName" "${PET_SRC[CCPetsAppDelegate.m]:?}"
 # 结构化结果：主窗口诊断页直接用 CCPetsDoctorSections()，不经过 CLI 文本。
 # doctor 牵涉的模块太多，按全部源码（去掉 main.m）编进 harness。
-DOCTOR_SECTIONS_SOURCES=("${PET_SOURCE_DIR}"/**/*.m(N))
+DOCTOR_SECTIONS_SOURCES=("${PET_SOURCE_DIR}"/**/*.(m|c)(N))
 DOCTOR_SECTIONS_SOURCES=("${(@)DOCTOR_SECTIONS_SOURCES:#*/main.m}")
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
-  -framework Cocoa -framework CoreServices -framework ImageIO -framework IOKit \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
   -framework QuartzCore -framework UserNotifications -lsqlite3 \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/doctor-sections-harness.m" \
   -o "${DOCTOR_TMP}/doctor-sections-test"
 doctor_env PATH="${DOCTOR_TMP}/shims:${DOCTOR_PATH}" "${DOCTOR_TMP}/doctor-sections-test"
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -DCC_PETS_VERSION="\"0.0.0-test\"" \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  "${DOCTOR_SECTIONS_SOURCES[@]}" "${PROJECT_DIR}/tests/slack-configuration-harness.m" \
+  -o "${DOCTOR_TMP}/slack-configuration-test"
+CC_PETS_HOME="${DOCTOR_TMP}/slack-home" CC_PETS_STATE_DIR="${DOCTOR_TMP}/slack-state" "${DOCTOR_TMP}/slack-configuration-test"
 # 主窗口里的诊断跑在桌宠进程中，PATH 是桌宠启动时继承的（被 npm 拉起时 node 目录会插在最前），
 # 和终端无关。PATH 顺序那一项在那里只能给提示，不能照着报警告。
 DOCTOR_SHADOW="${DOCTOR_TMP}/shadow-node-bin"
@@ -1657,7 +1672,7 @@ PROFILE_HOME_TMP="$(mktemp -d /tmp/cc-pets-profile-home-test.XXXXXX)"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
-  -framework Cocoa -framework CoreServices -framework ImageIO -framework IOKit \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
   -framework QuartzCore -framework UserNotifications -lsqlite3 \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/profile-home-harness.m" \
@@ -2446,7 +2461,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_SRC[CCPetsBridge.m]:?}" \
   "${PET_SRC[CCPetsBridgeAttachments.m]:?}" \
   "${PET_SRC[CCPetsBridgeCore.m]:?}" \
-  "${PET_SRC[CCPetsBridgeSetup.m]:?}" \
+  "${PET_SRC[CCPetsBridgeSetup.m]:?}" "${PET_SRC[CCPetsHookMerge.m]:?}" "${PET_SRC[CCPetsCodexConfig.m]:?}" "${PET_SRC[tomlc17.c]:?}" \
   "${PET_SRC[CCPetsAntigravityConfig.m]:?}" \
   "${PET_SRC[CCPetsBridgeStore.m]:?}" \
   "${PET_SRC[CCPetsCLISupport.m]:?}" \
@@ -2458,6 +2473,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   -o "${BRIDGE_UNITS_TMP}/bridge-units-test"
 "${BRIDGE_UNITS_TMP}/bridge-units-test" "${BRIDGE_UNITS_TMP}"
 node "${PROJECT_DIR}/tests/bridge-harness.mjs"
+node "${PROJECT_DIR}/tests/config-reconcile-harness.mjs"
 print "CC Bridge 测试通过"
 
 # 这条断言本身失灵是最坏的情况：它会一路绿灯，直到某天真的把用户桌宠打回“正在启动”。

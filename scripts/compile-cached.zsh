@@ -34,8 +34,9 @@ cc_pets_compile() (
     case "$arg" in
       -o) output="$1"; shift ;;
       -framework) link_args+=("$arg" "$1"); shift ;;
+      -Wl,*) link_args+=("$arg") ;;
       -l*) link_args+=("$arg") ;;
-      *.m) sources+=("$arg"); link_args+=("$arg") ;;
+      *.m|*.c) sources+=("$arg"); link_args+=("$arg") ;;
       *) compile_flags+=("$arg"); link_args+=("$arg") ;;
     esac
   done

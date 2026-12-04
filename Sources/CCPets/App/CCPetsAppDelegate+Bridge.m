@@ -1,7 +1,9 @@
 // CC Bridge 开关、消息角标与菜单。
+#import "CCPetsRemoteService.h"
 #import "CCPetsAppDelegate+Private.h"
 #import "CCPetsBridgeStore.h"
 #import "CCPetsBridgeSlack.h"
+#import "CCPetsSlackConfiguration.h"
 #import "CCPetsCLISupport.h"
 
 @implementation AppDelegate (Bridge)
@@ -12,7 +14,7 @@
     successMessage:(NSString *)successMessage {
     NSDictionary<NSString *, NSString *> *locator = CCBridgeCLILocator();
     if (!locator) {
-        [self showAlertWithTitle:L(@"Can't Change CC Bridge Settings")
+        [self showAlertWithTitle:L(@"Can't Change Bridge Settings")
             message:L(@"The cc-pets command-line tool wasn't found. Run cc-pets install in a terminal, then try again.")];
         [self syncBridgeSwitch:sender];
         return;
@@ -55,7 +57,7 @@
             }
             [strongSelf syncBridgeSwitch:sender];
             NSString *detail = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            [strongSelf showAlertWithTitle:L(@"CC Bridge Setup Failed")
+            [strongSelf showAlertWithTitle:L(@"Bridge Setup Failed")
                 message:detail.length > 0 ? detail : L(@"The command failed.")];
         });
     };
@@ -63,7 +65,7 @@
     if (![task launchAndReturnError:&error]) {
         self.bridgeCommandRunning = NO;
         [self syncBridgeSwitch:sender];
-        [self showAlertWithTitle:L(@"CC Bridge Setup Failed") message:error.localizedDescription];
+        [self showAlertWithTitle:L(@"Bridge Setup Failed") message:error.localizedDescription];
     }
 }
 // 与其他菜单开关一致：目标状态按"实际存储的状态取反"算，不信任开关视图自己翻转后的 state——
@@ -166,9 +168,13 @@
     }
     if (self.slackConfigRevision != revision && ![self.slackConfigRevision isEqual:revision]) {
         self.slackConfigRevision = revision;
-        self.slackAutoStart = revision && CCBridgeSlackAutoStartEnabled();
         self.slackRetryAt = 0;
-        [self stopManagedSlackAdapter];
+        NSDictionary *slack = revision ? CCBridgeSlackLoadConfiguration(CCBridgeSlackConfigPath()) : nil;
+        if (slack != self.slackConfiguration && ![slack isEqual:self.slackConfiguration]) {
+            self.slackConfiguration = slack;
+            self.slackAutoStart = CCBridgeSlackAutoStartEnabled(slack);
+            [self stopManagedSlackAdapter];
+        }
     }
     if (self.managedSlackTask.running) return;
     self.managedSlackTask = nil;
@@ -177,14 +183,12 @@
     self.slackRetryAt = now + 30;
     if (CCBridgeSlackAdapterRunning()) return;
 
-    NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:CCPetsExecutablePath()];
-    task.arguments = @[@"bridge", @"slack", @"--managed"];
+    NSTask *task = [CCPetsRemoteService adapterTaskForProvider:@"slack" arguments:@[@"--managed"]];
+    if (!task) { NSLog(@"CC Pets remote helper unavailable"); return; }
     task.standardInput = [NSPipe pipe];
-    NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    NSMutableDictionary *environment = [task.environment mutableCopy];
     NSString *path = CCBridgeCLILocator()[@"path"];
     if (path.length) environment[@"PATH"] = path;
-    [environment removeObjectsForKeys:@[@"SLACK_APP_TOKEN", @"SLACK_BOT_TOKEN"]];
     task.environment = environment;
     NSError *error = nil;
     if ([task launchAndReturnError:&error]) self.managedSlackTask = task;
@@ -306,22 +310,37 @@
     NSString *session = [self bridgeSessionIdForRecord:record];
     return session ? self.bridgeSessions[session] : nil;
 }
-// 本机会话的终端：优先用桌宠自己记录的该会话终端信息（带宿主应用），其次按 tty 对上任一
-// 已知终端，最后借用最近一次的宿主应用配上 bridge 记录的 tty。
+// 点击时重新解析共享 Codex 的归属：标题回补或另一终端 resume 可能晚于最后一条卡片事件。
+- (NSDictionary *)focusTargetForRecord:(NSDictionary *)record {
+    NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class] ? record[@"terminal"] : nil;
+    if ([record[@"provider"] isEqual:@"Codex"] && (!terminal.count || terminal[@"clientPid"])) {
+        NSDictionary *resolved = CodexTerminalForRecordedSession(record);
+        if (resolved.count || terminal[@"clientPid"]) return resolved;
+    }
+    return terminal;
+}
+// 新注册包含完整的终端身份；旧注册再用事件和 TTY 定位。
 - (NSDictionary *)terminalTargetForBridgeSession:(NSString *)sessionId {
+    NSDictionary *registered = CCBridgeReadSession(sessionId);
+    NSDictionary *bound = [registered[@"terminal"] isKindOfClass:NSDictionary.class] ? registered[@"terminal"] : nil;
+    if (bound && !CCBridgeSessionLive(registered)) return nil;
+    if (bound.count) return bound;
     NSString *tty = self.bridgeSessions[sessionId][@"tty"];
     NSDictionary *byTty = nil;
     for (NSDictionary *record in self.agentSessionRecords.allValues) {
         NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class] ? record[@"terminal"] : nil;
+        if ([SanitizedShortString(record[@"session"], 128) isEqualToString:sessionId]) {
+            NSDictionary *target = [self focusTargetForRecord:record];
+            if (target.count) return target;
+        }
         if (terminal.count == 0) continue;
-        if ([SanitizedShortString(record[@"session"], 128) isEqualToString:sessionId]) return terminal;
         if (tty.length > 0 && [[terminal[@"tty"] lastPathComponent] isEqualToString:tty]) byTty = terminal;
     }
     if (byTty) return byTty;
     if (tty.length > 0 && self.lastTerminalFocusTarget.count > 0) {
         NSMutableDictionary *target = [self.lastTerminalFocusTarget mutableCopy];
         target[@"tty"] = tty;
-        [target removeObjectForKey:@"session"];
+        [target removeObjectsForKeys:@[@"session", @"ideInstance", @"ideTerminal", @"bridgeTitleToken", @"clientPid", @"clientStartedAt"]];
         return target;
     }
     return nil;

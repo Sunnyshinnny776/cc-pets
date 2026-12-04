@@ -12,6 +12,7 @@
 #import "CCPetsCleanup.h"
 #import "CCPetsIntegrations.h"
 #import "CCPetsBridgeCLI.h"
+#import "CCPetsBridgeStore.h"
 #import "CCPetsBridgeTerminalTitle.h"
 #import "CCPetsDoctor.h"
 #import "CCPetsOpenCommand.h"
@@ -97,7 +98,10 @@ int main(int argc, const char *argv[]) {
             BOOL managed = argc > 4 && strcmp(argv[4], "--managed") == 0;
             return RestartAfterPID(pid, appPath, managed);
         }
-        if (argc > 1 && strcmp(argv[1], "--hook") == 0) return RecordHookEvent();
+        if (argc > 1 && strcmp(argv[1], "--hook") == 0) {
+            NSDictionary *ancestor = [ProviderFromEnvironment() isEqual:@"Claude"] ? CCBridgeFindAgentAncestor(getppid()) : nil;
+            return RecordHookEvent([ancestor[@"provider"] isEqual:@"Claude"] ? ancestor[@"pid"] : nil);
+        }
         if (argc == 3 && strcmp(argv[1], "--agy-hook") == 0) return CCPetsRecordAntigravityHook(@(argv[2]));
         if (argc == 2 && strcmp(argv[1], "--agy-status-line") == 0) return CCPetsRecordAntigravityStatusLine();
         if (argc == 2 && strcmp(argv[1], "--agy-launch") == 0) {
