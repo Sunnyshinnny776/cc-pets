@@ -195,6 +195,8 @@ static BOOL CheckCodexLaunchPairing(void) {
     ok &= [CodexLaunchTerminalForThread(@"thread-x", @{@"hook_event_name": @"SessionEnd"})[@"deferredSessionEnd"] boolValue];
     ok &= WriteServerRequest(codexHome, t + 58, @"thread/fork", @"forked", 7, @"codex-tui");
     ok &= ExpectTTY(@"TUI 内 fork 的新会话", @"forked", @{@"hook_event_name": @"UserPromptSubmit"}, @"ttys021");
+    ok &= ExpectTTY(@"旧会话的迟到 Hook 不能抢回前台", @"thread-x",
+        @{@"hook_event_name": @"UserPromptSubmit"}, nil);
     ok &= ![CodexLaunchTerminalForThread(@"thread-x", @{@"hook_event_name": @"SessionEnd"})[@"deferredSessionEnd"] boolValue];
 
     // 现场版本更新的是当前 TUI 的引用文件，同一会话会多次更新时间。
@@ -207,11 +209,20 @@ static BOOL CheckCodexLaunchPairing(void) {
     ok &= WriteLog(codexHome, attached - 0.06, [NSString stringWithFormat:@"pid:%d:tui", resumer.processIdentifier],
         configLog, nil, @"configuration loaded");
     ok &= ExpectTTY(@"新格式的跨目录 /resume", @"thread-y", @{}, @"ttys021");
+    // Reconnecting an existing TUI produces a fresh reference without a startup frame.
+    TouchTUIReference(codexHome, @"thread-y", attached + 1.5);
+    BOOL pending = NO;
+    NSDictionary *provisional = ResolveCodexLaunchTerminal(@"thread-y", @{}, &pending);
+    ok &= pending && [provisional[@"tty"] isEqual:@"ttys021"];
+    ok &= ExpectTTY(@"状态卡重查保留原 TUI", @"thread-y", @{}, @"ttys021");
     TouchTUIReference(codexHome, @"thread-y", attached + 2);
     ok &= WriteLog(codexHome, attached + 1.96, [NSString stringWithFormat:@"pid:%d:tui", first.processIdentifier],
         configLog, nil, @"configuration loaded");
     ok &= ExpectTTY(@"从已有缓存迁回原终端", @"thread-y", @{}, @"ttys011");
 
+    // This destination has no bridgeTitleToken; card focus still resolves after a reconnect.
+    TouchTUIReference(codexHome, @"thread-y", attached + 4);
+    ok &= ExpectTTY(@"关闭标签昵称时重连仍能回跳", @"thread-y", @{}, @"ttys011");
     TouchTUIReference(codexHome, @"ambiguous", attached + 4);
     for (NSTask *client in @[first, second]) {
         ok &= WriteLog(codexHome, attached + 3.96, [NSString stringWithFormat:@"pid:%d:tui", client.processIdentifier],

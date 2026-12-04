@@ -349,9 +349,11 @@ static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NS
     NSNumber *pid = observedPID ?: CCBridgeSessionHostPID(known);
     BOOL titleEnabled = CCBridgeTerminalTitleEnabled();
     BOOL interactiveEvent = [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
+    BOOL shared = interactiveEvent && [provider isEqual:@"Codex"] && TerminalFocusRunsUnderSharedAgentHost();
+    BOOL pending = NO;
     NSDictionary *terminal = nil;
     if (interactiveEvent) {
-        @try { terminal = TerminalFocusTargetForHook(payload, provider); } @catch (NSException *exception) {}
+        @try { terminal = shared ? ResolveCodexLaunchTerminal(sessionId, payload, &pending) : TerminalFocusTargetForHook(payload, provider); } @catch (NSException *exception) {}
     }
     NSString *titleToken = StringValue(terminal[@"bridgeTitleToken"]);
     NSString *tty = StringValue(terminal[@"tty"]);
@@ -364,15 +366,15 @@ static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NS
         // hook 继承宿主 CLI 的环境：`CC_BRIDGE_NAME=frontend claude` 即以 frontend 注册。只在首次注册时生效。
         preferredName, CCPetsEnvironmentValue(@"CC_PETS_PROFILE_ID"),
         CCPetsEnvironmentValue(@"CC_PETS_PROFILE_NAME"), @[]);
-    BOOL shared = interactiveEvent && [provider isEqual:@"Codex"] && TerminalFocusRunsUnderSharedAgentHost();
-    if (terminal.count || shared) {
+    if (terminal.count || (shared && terminal)) {
         CCBridgeSetSessionTerminal(sessionId, terminal ?: @{}, eventAt, registration[@"startedAt"]);
     }
-    if (titleEnabled && interactiveEvent) {
+    if (interactiveEvent) {
         @try {
-            if (titleToken.length > 0) {
+            if (titleEnabled && titleToken.length > 0) {
                 CCBridgeBindTerminalTitle(titleToken, provider, sessionId, eventAt);
-            } else if (shared && CodexHasTerminalTitleLaunch()) {
+            }
+            if (pending && CodexHasRegisteredLaunch()) {
                 CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"retry-codex-title", sessionId,
                     StringValue(payload[@"cwd"]) ?: @"", StringValue(payload[@"transcript_path"]) ?: @"", [NSString stringWithFormat:@"%.17g", eventAt], [registration[@"startedAt"] stringValue]]);
             }
@@ -436,7 +438,7 @@ static int HookCommand(void) {
 }
 
 static int RetryCodexTerminalTitleCommand(NSArray<NSString *> *arguments) {
-    if (arguments.count != 5 || !CCBridgeTerminalTitleEnabled()) return 0;
+    if (arguments.count != 5 || !CCBridgeEnabled()) return 0;
     NSString *session = CCBridgeSafeSessionId(arguments[0]);
     NSString *cwd = arguments[1];
     NSTimeInterval eventAt = [arguments[3] doubleValue];
@@ -449,14 +451,15 @@ static int RetryCodexTerminalTitleCommand(NSArray<NSString *> *arguments) {
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 16;
         while (NSProcessInfo.processInfo.systemUptime < deadline) {
             @autoreleasepool {
-                if (!CCBridgeTerminalTitleEnabled() || !CodexHasTerminalTitleLaunch()) break;
+                if (!CCBridgeEnabled()) break;
                 NSDictionary *record = CCBridgeReadSession(session);
                 if (![record[@"provider"] isEqual:@"Codex"] || ![record[@"startedAt"] isEqual:registration] ||
                     [record[@"terminalEventAt"] doubleValue] > eventAt || !CCBridgeSessionLive(record)) break;
-                NSDictionary *terminal = CodexLaunchTerminalForThread(session, payload);
+                BOOL pending = NO;
+                NSDictionary *terminal = ResolveCodexLaunchTerminal(session, payload, &pending);
                 NSString *token = StringValue(terminal[@"bridgeTitleToken"]);
-                if (token.length > 0) {
-                    if (CCBridgeSetSessionTerminal(session, terminal, eventAt, registration)) {
+                if (!pending) {
+                    if (CCBridgeSetSessionTerminal(session, terminal, eventAt, registration) && token.length && CCBridgeTerminalTitleEnabled()) {
                         CCBridgeBindTerminalTitle(token, @"Codex", session, eventAt);
                     }
                     break;

@@ -24,7 +24,9 @@ int RegisterCodexLaunch(void);
 BOOL RegisterCodexLaunchForProcess(pid_t pid, NSString *cwd, NSDictionary *terminal,
     NSTimeInterval launchedAt);
 NSDictionary *CodexLaunchTerminalForThread(NSString *thread, NSDictionary *payload);
-BOOL CodexHasTerminalTitleLaunch(void);
+// pending requests a retry; a nonempty provisional target belongs to the live foreground TUI.
+NSDictionary *ResolveCodexLaunchTerminal(NSString *thread, NSDictionary *payload, BOOL *pending);
+BOOL CodexHasRegisteredLaunch(void);
 NSDictionary *CodexTerminalForRecordedSession(NSDictionary *record);
 
 // Terminal / iTerm2 / Ghostty 按 TTY 精确选择；JetBrains IDE 和 VS Code 家族通过插件/扩展

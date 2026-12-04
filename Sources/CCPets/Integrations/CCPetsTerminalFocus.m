@@ -414,10 +414,10 @@ static BOOL LaunchHasKnownHome(NSDictionary *launch, NSString *home) {
     return launch[@"home"] || [home isEqual:DefaultCodexHomeDirectory().stringByResolvingSymlinksInPath];
 }
 
-BOOL CodexHasTerminalTitleLaunch(void) {
+BOOL CodexHasRegisteredLaunch(void) {
     NSString *home = CodexPairingHome();
     for (NSDictionary *launch in LoadLiveCodexLaunches().allValues) {
-        if (LaunchUsesHome(launch, home) && CodexLaunchTarget(launch)[@"bridgeTitleToken"]) return YES;
+        if (LaunchUsesHome(launch, home)) return YES;
     }
     return NO;
 }
@@ -702,7 +702,7 @@ static BOOL ExplicitlyResumesThread(NSDictionary *launch, NSString *thread) {
 }
 
 static NSString *ChooseCodexLaunch(NSDictionary *launches, NSString *thread, NSDictionary *payload,
-    NSString *home, NSString *cached, NSNumber *reference) {
+    NSString *home, NSString *cached, NSNumber *reference, BOOL *detached, NSTimeInterval *attachmentAt) {
     NSArray *candidates = launches.allKeys;
     NSString *explicit = nil;
     double latestLaunch = 0, earliest = DBL_MAX;
@@ -718,7 +718,11 @@ static NSString *ChooseCodexLaunch(NSDictionary *launches, NSString *thread, NSD
     double requestAt = 0;
     BOOL otherClient = NO;
     NSNumber *connected = CodexThreadClientConnectedAt(thread, earliest, home, &requestAt, &otherClient);
-    if (otherClient && requestAt >= MAX(latestLaunch, reference.doubleValue)) return nil;
+    *attachmentAt = MAX(reference.doubleValue, MAX(requestAt, latestLaunch));
+    if (otherClient && requestAt >= MAX(latestLaunch, reference.doubleValue)) {
+        *detached = YES;
+        return nil;
+    }
     if (explicit && latestLaunch > MAX(requestAt, reference.doubleValue)) return explicit;
     // A newer title reference supersedes both an old RPC and a cached command line.
     if (connected && (!reference || requestAt >= reference.doubleValue - 1)) {
@@ -772,10 +776,14 @@ static NSDictionary *CodexHookTarget(NSDictionary *launch, NSString *thread, NSS
     return retained;
 }
 
-static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *payload, NSString *home) {
+static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *payload, NSString *home, BOOL *pending) {
+    if (pending) *pending = NO;
     if (!thread.length) return @{};
     int lock = LockCodexLaunchRegistry();
-    if (lock < 0) return @{};
+    if (lock < 0) {
+        if (pending) *pending = YES;
+        return nil;
+    }
     @try {
         NSMutableDictionary *registry = LoadLiveCodexLaunches();
         NSMutableDictionary *launches = [NSMutableDictionary dictionary];
@@ -790,18 +798,33 @@ static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *p
         NSNumber *reference = CodexTUIReferenceTime(thread, home);
         NSString *event = payload[@"hook_event_name"];
         BOOL interactive = !event || [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
-        if (cached && !interactive && (!reference || [registry[cached][@"references"][thread] isEqual:reference])) {
+        BOOL foreground = cached && [[registry[cached][@"threads"] lastObject] isEqual:thread];
+        if (foreground && !interactive && (!reference || [registry[cached][@"references"][thread] isEqual:reference])) {
             return CodexHookTarget(registry[cached], thread, event);
         }
 
-        NSString *key = ChooseCodexLaunch(launches, thread, payload, home, cached, reference);
+        BOOL detached = NO;
+        NSTimeInterval attachmentAt = 0;
+        NSString *key = ChooseCodexLaunch(launches, thread, payload, home, cached, reference, &detached, &attachmentAt);
+        if (!key && !detached) {
+            // A reconnect can reuse the live TUI without producing a new startup log.
+            // Keep the evidence for later retries; only expose its last foreground thread.
+            if (pending) *pending = YES;
+            return foreground ? CodexHookTarget(registry[cached], thread, event) : @{};
+        }
         if (!key && !cached) return @{};
         BOOL claim = [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
         NSString *transferred = key ? registry[key][@"transferredThread"] : nil;
         BOOL changedForeground = claim && transferred && ![thread isEqual:transferred];
-        if ([cached isEqual:key] && !changedForeground &&
+        // A late hook or card click for an old thread must not steal the foreground.
+        NSString *current = key ? [registry[key][@"threads"] lastObject] : nil;
+        double foregroundAt = key ? [registry[key][@"foregroundAt"] doubleValue] : 0;
+        if (current && ![current isEqual:thread] &&
+            ((attachmentAt > 0 && attachmentAt <= foregroundAt) ||
+             (!attachmentAt && !claim && [cached isEqual:key]))) return @{};
+        if (foreground && [cached isEqual:key] && !changedForeground &&
             (!reference || [registry[key][@"references"][thread] isEqual:reference])) {
-            return CodexHookTarget(registry[key], thread, event);
+            if (attachmentAt <= foregroundAt) return CodexHookTarget(registry[key], thread, event);
         }
         for (NSString *candidate in launches) {
             NSDictionary *old = registry[candidate];
@@ -814,6 +837,7 @@ static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *p
             [references removeObjectForKey:thread];
             if ([entry[@"transferredThread"] isEqual:thread] && !chosen) [entry removeObjectForKey:@"transferredThread"];
             if (chosen) {
+                entry[@"foregroundAt"] = @(MAX(attachmentAt, foregroundAt));
                 entry[@"home"] = home;
                 if (cached && ![cached isEqual:key]) entry[@"transferredThread"] = thread;
                 else if (changedForeground) [entry removeObjectForKey:@"transferredThread"];
@@ -836,14 +860,18 @@ static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *p
 }
 
 NSDictionary *CodexLaunchTerminalForThread(NSString *thread, NSDictionary *payload) {
-    return CodexLaunchTerminalAtHome(thread, payload, CodexPairingHome());
+    return ResolveCodexLaunchTerminal(thread, payload, NULL);
+}
+
+NSDictionary *ResolveCodexLaunchTerminal(NSString *thread, NSDictionary *payload, BOOL *pending) {
+    return CodexLaunchTerminalAtHome(thread, payload, CodexPairingHome(), pending);
 }
 
 NSDictionary *CodexTerminalForRecordedSession(NSDictionary *record) {
     NSString *home = record[@"codexHome"];
     if (![record[@"provider"] isEqual:@"Codex"] || ![home isKindOfClass:NSString.class] || !home.isAbsolutePath) return nil;
     NSDictionary *payload = @{@"cwd": record[@"cwd"] ?: @"", @"transcript_path": record[@"transcriptPath"] ?: @""};
-    return CodexLaunchTerminalAtHome(record[@"session"], payload, home.stringByStandardizingPath.stringByResolvingSymlinksInPath);
+    return CodexLaunchTerminalAtHome(record[@"session"], payload, home.stringByStandardizingPath.stringByResolvingSymlinksInPath, NULL);
 }
 
 NSDictionary *TerminalFocusTargetForHook(NSDictionary *payload, NSString *provider) {
