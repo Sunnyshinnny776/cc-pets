@@ -79,7 +79,7 @@ The agent uses these MCP tools:
 | Tool | Description |
 | --- | --- |
 | `list_agents` | Lists online sessions: name [ref], CLI, busy/idle, terminal (tty), start time, directory. The name is the address; add ` [ref]` only when names collide. |
-| `send_message` | Sends a message. With `notify_when_idle: true`, you get a one-shot notice when the recipient next finishes a turn. That doesn't mean it has handled this message. |
+| `send_message` | Sends a message. The optional `summary` is a summary of at most 15 characters; it defaults to the start of the message. With `notify_when_idle: true`, you get a one-shot notice when the recipient next finishes a turn. That doesn't mean it has handled this message. |
 | `set_name` | Renames the current session. |
 | `reserve_files` | Reserves files or directories you are about to edit (globs supported); returns conflicts when they overlap with other reservations. |
 | `release_files` | Releases this session's reservations. |
@@ -160,8 +160,8 @@ cc-pets bridge enable --agy-app=on
 Restart the App to load the Sidecar and Bridge MCP server. Start a turn in each conversation you
 want to receive messages in, then use `cc-pets bridge status` or `list_agents` from another session
 to find its Bridge name. Keep the App running so the Sidecar can wake the conversation. When
-auto-wake is on, the Sidecar sends a fixed wake-up prompt to the existing conversation with
-`agentapi`. The hook delivers the peer's message separately as a user message with a Bridge source header.
+auto-wake is on, the Sidecar posts the head message’s summary to the existing conversation with
+`agentapi`. The hook injects the peer’s body and reply address in a separate `systemMessage`.
 
 The Sidecar uses the App's default `~/.gemini` root. `cc-pets bridge configure --agy-app=off` removes
 the managed Sidecar and its App setting. [Google Sidecars documentation](https://antigravity.google/docs/sidecars#agentapi)
@@ -313,6 +313,17 @@ Waking Codex requires a Codex version with the `codex queue` subcommand. `cc-pet
 still works: messages to Codex wait in its inbox until it calls `check_inbox` or the user's next
 prompt brings them in.
 
+Each inbox assigns a sequence number when it accepts a message. Concurrent sends are delivered in
+that order. Messages stored before the upgrade come first in their original ID order.
+
+All four receivers show notices such as `● cc-bridge · piglet · New message: Ping`. Generated pet names use English. Custom names and summaries retain their original text. Delivery IDs stay internal.
+
+- Codex and the Antigravity App notify only the head. UserPromptSubmit and PreInvocation respectively inject one body in inbox order, even for identical summaries.
+- Claude's watcher delivers one message at a time. The bundled `cc-bridge-notices@cc-pets-local` plugin draws its summary below the hook feedback in Claude Code terminals on v2.1.314 or later. Antigravity CLI receives one message at its next PreInvocation.
+- Handle the injected body directly. If it is missing, `check_inbox()` can recover the head. To reply, send the reply body with `send_message` to the address supplied by the envelope.
+
+From the CLI, set the summary with `cc-pets bridge send --summary "<summary>" <to> <message…>`.
+
 Senders get receipts such as "queued", "in inbox", or "undeliverable". Delivery does not mean
 the recipient has read or agreed to anything.
 
@@ -383,9 +394,9 @@ inboxes and managing reservations. CLI diagnostics can select a session explicit
 Claimed inbox messages remain on disk until the complete output has been flushed successfully.
 A later hook, watcher or `check_inbox` recovers unconfirmed messages after a crash. A crash between
 output and confirmation may deliver the same message ID again; the host provides no acknowledgement
-protocol, so exactly-once delivery is not guaranteed. When `codex queue` times out, Bridge can't tell
-whether the message was queued, so it also goes to the inbox and the sender is told it may arrive
-twice with the same ID. Codex queue delivery uses the recipient's Home.
+protocol, so exactly-once delivery is not guaranteed. A message to Codex has a single copy, in the
+inbox: if `codex queue` times out or fails, at most the notice line repeats, never the body. Codex
+queue delivery uses the recipient's Home.
 Legacy records with an unknown Home fall back to the inbox until registration is refreshed by input
 in that session.
 

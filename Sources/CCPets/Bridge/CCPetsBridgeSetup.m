@@ -273,6 +273,82 @@ static void ReconcileClaudeMCP(NSString *home, BOOL install) {
     });
 }
 
+static NSString *NoticeMarketplace(void) {
+    return [CCBridgeHomeDirectory() stringByAppendingPathComponent:@"claude-marketplace"];
+}
+
+static NSArray<NSString *> *NoticePluginFiles(void) {
+    return @[@".claude-plugin/marketplace.json", @"cc-bridge-notices/.claude-plugin/plugin.json",
+        @"cc-bridge-notices/hooks/register.js", @"cc-bridge-notices/hooks/hooks.json"];
+}
+
+// A local directory marketplace is loaded in place. Keep its registered path stable across package upgrades.
+static void InstallNoticePluginFiles(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *source = [CCPetsExecutablePath().stringByDeletingLastPathComponent stringByAppendingPathComponent:@"ClaudeMarketplace"];
+    if (![files fileExistsAtPath:source]) source = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"ClaudeMarketplace"];
+    for (NSString *relative in NoticePluginFiles()) {
+        NSString *dest = [NoticeMarketplace() stringByAppendingPathComponent:relative];
+        NSError *error = nil;
+        NSString *text = [NSString stringWithContentsOfFile:[source stringByAppendingPathComponent:relative]
+            encoding:NSUTF8StringEncoding error:&error];
+        if (!text) [NSException raise:@"CCBridgePlugin" format:@"%@", error.localizedDescription];
+        if ([text isEqual:[NSString stringWithContentsOfFile:dest encoding:NSUTF8StringEncoding error:nil]]) continue;
+        if (![files createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES
+            attributes:@{NSFilePosixPermissions: @0700} error:&error])
+            [NSException raise:@"CCBridgePlugin" format:@"%@", error.localizedDescription];
+        NSString *failure = nil;
+        if (!CCPetsWriteFileAtomically(dest, text, 0600, &failure)) [NSException raise:@"CCBridgePlugin" format:@"%@", failure];
+    }
+}
+
+void CCBridgeCleanNoticePluginFiles(void) {
+    for (NSString *relative in NoticePluginFiles()) {
+        NSString *path = [NoticeMarketplace() stringByAppendingPathComponent:relative];
+        unlink(path.fileSystemRepresentation);
+        rmdir(path.stringByDeletingLastPathComponent.fileSystemRepresentation);
+    }
+    rmdir([NoticeMarketplace() stringByAppendingPathComponent:@"cc-bridge-notices"].fileSystemRepresentation);
+    rmdir(NoticeMarketplace().fileSystemRepresentation);
+}
+
+static NSString *ReconcileNoticePlugin(NSString *home, BOOL install) {
+    NSString *market = @"cc-pets-local";
+    NSString *plugin = @"cc-bridge-notices";
+    NSString *settings = [home stringByAppendingPathComponent:@"settings.json"];
+    NSDictionary *known = CCBridgeReadJSON([home stringByAppendingPathComponent:@"plugins/known_marketplaces.json"]);
+    NSDictionary *declared = CCBridgeReadJSON(settings)[@"extraKnownMarketplaces"];
+    BOOL registered = NO;
+    for (NSDictionary *entries in @[known ?: @{}, declared ?: @{}]) {
+        NSDictionary *entry = entries[market];
+        if (!entry) continue;
+        NSDictionary *source = entry[@"source"];
+        if (![source[@"source"] isEqual:@"directory"] ||
+            ![[source[@"path"] stringByStandardizingPath] isEqual:NoticeMarketplace().stringByStandardizingPath])
+            return install ? L(@"ERROR: Another Claude marketplace already uses the name cc-pets-local.") : nil;
+        registered = YES;
+    }
+    if (!install && !registered) return nil;
+    NSString *claude = CCPetsFindRealExecutable(@"claude", @"CLAUDE_REAL_BIN");
+    if (!claude) return install ? L(@"Claude CLI unavailable for the CC Bridge notice plugin.")
+        : L(@"ERROR: Claude CLI is required to remove the CC Bridge notice plugin.");
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"CLAUDE_CONFIG_DIR"] = home;
+    NSString *output = nil, *error = nil;
+    if (install) {
+        if (CCPetsRun(claude, @[@"--version"], home, env, 5, &output, NULL) != 0 ||
+            [output rangeOfString:@"^[0-9]+\\.[0-9]+\\.[0-9]+" options:NSRegularExpressionSearch].location == NSNotFound ||
+            [output compare:@"2.1.314" options:NSNumericSearch] == NSOrderedAscending)
+            return L(@"Claude transcript notices require Claude Code 2.1.314 or later.");
+        InstallNoticePluginFiles();
+    }
+    NSArray *args = install ? @[@"plugin", @"install", plugin, @"--marketplace", NoticeMarketplace(), @"--scope", @"user"]
+        : @[@"plugin", @"marketplace", @"remove", market];
+    if (CCPetsRun(claude, args, home, env, 30, &output, &error) != 0)
+        return [NSString stringWithFormat:@"ERROR: cc-bridge-notices: %@", error.length ? error : output ?: @"Claude CLI failed"];
+    return install ? L(@"Claude transcript notice plugin installed.") : L(@"Claude transcript notice plugin removed.");
+}
+
 static BOOL RemoveJSONHooks(NSString *file, NSArray *oldTools);
 
 NSArray<NSString *> *CCBridgeInstallForProfile(NSDictionary *profile, NSDictionary *rawOptions, BOOL registerMcp) {
@@ -307,6 +383,10 @@ NSArray<NSString *> *CCBridgeInstallForProfile(NSDictionary *profile, NSDictiona
         [report addObject:LF(L(@"Claude Code hooks written to {path}"), @{@"path": settingsPath})];
         if (registerMcp) {
             [report addObject:LF(L(@"Claude Code MCP registered: {MCP_NAME} (on first use, Claude asks according to your permission settings)"), @{@"MCP_NAME": CCBridgeMCPName})];
+        }
+        if (registerMcp && CCBridgeShouldTouchMCP()) {
+            NSString *notice = ReconcileNoticePlugin(home, YES);
+            if (notice) [report addObject:notice];
         }
         return report;
     }
@@ -343,7 +423,11 @@ NSArray<NSString *> *CCBridgeUninstallForProfile(NSDictionary *profile, BOOL unr
         if (RemoveJSONHooks([home stringByAppendingPathComponent:@"settings.json"], ClaudeAllowsBelongToBridge(home) ? oldOptions[@"claudeAllow"] : nil)) {
             [report addObject:L(@"Removed the cc-bridge hooks and tool permissions from Claude Code.")];
         }
-        if (unregisterMcp) ReconcileClaudeMCP(home, NO);
+        if (unregisterMcp) {
+            ReconcileClaudeMCP(home, NO);
+            NSString *notice = ReconcileNoticePlugin(home, NO);
+            if (notice) [report addObject:notice];
+        }
     } else if ([provider isEqualToString:@"codex"]) {
         if (RemoveJSONHooks([home stringByAppendingPathComponent:@"hooks.json"], nil)) {
             [report addObject:L(@"Removed the cc-bridge hooks from Codex.")];

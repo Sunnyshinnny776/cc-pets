@@ -363,6 +363,8 @@ NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSa
             NSMutableDictionary *packet = [@{@"type": fileIDs ? @"message-files" : @"message", @"id": mid, @"to": destination,
                 @"from": CCBridgeRemoteAdvertisement(message[@"from"]), @"body": message[@"body"]} mutableCopy];
             if (fileIDs) packet[@"files"] = fileIDs;
+            // 旧版本的远程 Bridge 不认 summary，会按正文开头自己生成。
+            if ([message[@"summary"] isKindOfClass:NSString.class]) packet[@"summary"] = message[@"summary"];
             NSString *display = [NSString stringWithFormat:@"%@ → %@\n%@", message[@"from"][@"name"],
                 message[@"to"][@"name"], message[@"body"]];
             post = WirePost(peer, packet, PlainTextBlocks(display), thread);
@@ -397,7 +399,7 @@ NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSa
 - (void)drainOutboxes {
     for (NSDictionary *peer in self.peers.allValues) {
         NSString *sid = peer[@"session"];
-        if (!CCBridgeOldestPendingMessageName(sid)) continue;
+        if (!CCBridgePendingCount(sid)) continue;
         NSArray *batch = CCBridgeClaimInbox(sid);
         if (!batch.count) continue;
         // Only the adapter consumes this inbox. Release the producer lock before
@@ -589,7 +591,7 @@ NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSa
                 }
                 paths = download[@"paths"];
             }
-            NSDictionary *result = CCBridgeSendMessageWithAttachments(from, target, packet[@"body"], paths, NO);
+            NSDictionary *result = CCBridgeSendMessageWithAttachments(from, target, packet[@"body"], packet[@"summary"], paths, NO);
             received = result[@"receipt"];
             state = @"refused";
             break;
@@ -654,7 +656,7 @@ NSDictionary *CCBridgeHandleSlackRequest(NSDictionary *request, BOOL (^confirmSa
         if (download[@"error"]) { Report(download[@"error"]); return YES; }
         paths = download[@"paths"];
     }
-    NSDictionary *result = CCBridgeSendMessageWithAttachments(from, target, text, paths, NO);
+    NSDictionary *result = CCBridgeSendMessageWithAttachments(from, target, text, nil, paths, NO);
     if (result[@"error"]) Report(result[@"error"]);
     else if ([result[@"receipt"][@"status"] isEqual:@"undeliverable"]) Report(result[@"receipt"][@"reason"]);
     return YES;

@@ -107,6 +107,8 @@ void CCBridgeWriteCLILocator(void) {
     EnsureHomeDirectory();
     CCPetsJSONObject *document = [CCPetsJSONObject new];
     document[@"schemaVersion"] = @2;
+    document[@"stateDirectory"] = CCBridgeStateDirectory();
+    document[@"noticeFormat"] = L(@"cc-bridge · {sender} · New message: {summary}");
     document[@"binary"] = CCPetsExecutablePath();
     document[@"path"] = CCPetsEnvironmentValue(@"PATH") ?: @"";
     NSString *file = [CCBridgeHomeDirectory() stringByAppendingPathComponent:@"bridge-cli.json"];
@@ -409,9 +411,7 @@ static NSArray<NSString *> *NameAnimals(void) {
     return animals;
 }
 
-NSString *CCBridgeSessionAnimalAlias(NSDictionary *session) {
-    if (![CCPetsCurrentLanguage() hasPrefix:@"zh"] ||
-        ![StringValue(session[@"nameSource"]) isEqualToString:@"generated"]) return @"";
+static NSDictionary<NSString *, NSString *> *AnimalAliases(void) {
     static NSDictionary<NSString *, NSString *> *aliases;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -438,13 +438,19 @@ NSString *CCBridgeSessionAnimalAlias(NSDictionary *session) {
             @"bilby": @"兔耳袋狸", @"possum": @"负鼠", @"dugong": @"儒艮", @"yak": @"牦牛", @"bison": @"野牛",
         };
     });
+    return aliases;
+}
+
+NSString *CCBridgeSessionAnimalAlias(NSDictionary *session) {
+    if (![CCPetsCurrentLanguage() hasPrefix:@"zh"] ||
+        ![StringValue(session[@"nameSource"]) isEqualToString:@"generated"]) return @"";
     NSArray<NSString *> *parts = [StringValue(session[@"name"]) componentsSeparatedByString:@"."];
     if (parts.count != 3) return @"";
     NSString *animal = parts.lastObject;
     NSCharacterSet *digits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
     NSUInteger end = animal.length;
     while (end > 0 && [digits characterIsMember:[animal characterAtIndex:end - 1]]) end--;
-    NSString *alias = aliases[[animal substringToIndex:end]];
+    NSString *alias = AnimalAliases()[[animal substringToIndex:end]];
     return alias ? [alias stringByAppendingString:[animal substringFromIndex:end]] : @"";
 }
 
@@ -690,6 +696,10 @@ NSString *CCBridgeCheckSendLimits(NSString *fromSession, NSString *toSession) {
     return nil;
 }
 
+static NSString *SessionDirectory(NSString *kind, NSString *sessionId) {
+    return [[CCBridgeStateDirectory() stringByAppendingPathComponent:kind] stringByAppendingPathComponent:sessionId];
+}
+
 // 和清理共用信箱锁，并在锁内复查：发送可能卡在 codex queue 上几十秒，这期间 Bridge 可能已关闭、
 // 目标可能已退出。锁外检查的话，清理做完之后这里才写入，正文就再也没人收拾了。
 NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *receiptPatch) {
@@ -699,9 +709,29 @@ NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *r
         if (!CCBridgeEnabled()) return L(@"CC Bridge is off.");
         if (!CCBridgeSessionLive(CCBridgeReadSession(target))) return L(@"the target session is offline");
         if (IsTerminalStatus(CCBridgeReadReceipt(message[@"id"])[@"status"])) return nil;
-        CCBridgeWriteJSON([CCBridgeSubdirectory(@[@"inbox", target]) stringByAppendingPathComponent:
-            [message[@"id"] stringByAppendingString:@".json"]], message);
-        if (receiptPatch) CCBridgeUpdateReceipt(message[@"id"], receiptPatch);
+        NSString *inbox = CCBridgeSubdirectory(@[@"inbox", target]);
+        NSString *name = [message[@"id"] stringByAppendingPathExtension:@"json"];
+        NSString *file = [inbox stringByAppendingPathComponent:name];
+        NSDictionary *existing = CCBridgeReadJSON(file) ?: CCBridgeReadJSON(
+            [SessionDirectory(@"claimed", target) stringByAppendingPathComponent:name]);
+        if (existing) {
+            // A retry after the envelope rename can still owe the initial receipt update.
+            if ([CCBridgeReadReceipt(message[@"id"])[@"status"] isEqual:@"queued"] && receiptPatch) {
+                NSMutableDictionary *patch = [receiptPatch mutableCopy];
+                if (existing[@"inboxSequence"]) patch[@"inboxSequence"] = existing[@"inboxSequence"];
+                CCBridgeUpdateReceipt(message[@"id"], patch);
+            }
+            return nil;
+        }
+        NSString *counter = [inbox stringByAppendingPathComponent:@".sequence"];
+        long long sequence = [CCBridgeReadJSON(counter)[@"last"] longLongValue] + 1;
+        CCBridgeWriteJSON(counter, @{@"last": @(sequence)});
+        NSMutableDictionary *entry = [message mutableCopy];
+        entry[@"inboxSequence"] = @(sequence);
+        CCBridgeWriteJSON(file, entry);
+        NSMutableDictionary *patch = [receiptPatch mutableCopy] ?: [NSMutableDictionary dictionary];
+        patch[@"inboxSequence"] = @(sequence);
+        CCBridgeUpdateReceipt(message[@"id"], patch);
         return nil;
     });
 }
@@ -715,44 +745,105 @@ static NSString *InboxLockFile(NSString *sessionId) {
         [NSString stringWithFormat:@"inbox-%@.pid", sessionId]];
 }
 
-// 持有每个信箱的内核锁直到输出成功。崩溃后 claimed 保留，下次消费者会重新读取。
-NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId) {
+// Both directories are protected by the same inbox lock. Old, unnumbered entries
+// precede numbered ones and retain their previous ID order.
+static NSArray<NSDictionary *> *OrderedInboxLocked(NSString *session) {
+    NSMutableDictionary *entries = [NSMutableDictionary dictionary];
+    for (NSString *kind in @[@"claimed", @"inbox"]) {
+        NSString *directory = SessionDirectory(kind, session);
+        for (NSString *name in ListJSON(directory)) {
+            NSString *mid = name.stringByDeletingPathExtension;
+            NSString *file = [directory stringByAppendingPathComponent:name];
+            NSDictionary *entry = CCBridgeReadJSON(file);
+            if (!IsMessageId(mid) || ![entry isKindOfClass:NSDictionary.class] || ![entry[@"id"] isEqual:mid]) continue;
+            if (entries[mid] || IsTerminalStatus(CCBridgeReadReceipt(mid)[@"status"])) {
+                unlink(file.fileSystemRepresentation);
+            } else if (CCPetsMilliseconds() - NumberValue(entry[@"createdAt"]) > CCBridgeMessageTTL) {
+                CCBridgeUpdateReceipt(mid, @{@"status": @"expired"});
+                unlink(file.fileSystemRepresentation);
+            } else {
+                entries[mid] = entry;
+            }
+        }
+    }
+    return [entries.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        long long first = NumberValue(a[@"inboxSequence"]), second = NumberValue(b[@"inboxSequence"]);
+        if (first != second) return first < second ? NSOrderedAscending : NSOrderedDescending;
+        return [a[@"id"] compare:b[@"id"]];
+    }];
+}
+
+static BOOL NoticeReserved(NSDictionary *receipt) {
+    return [receipt[@"noticeAccepted"] boolValue] || NumberValue(receipt[@"noticeUntil"]) > CCPetsMilliseconds();
+}
+
+// Reserve before invoking the host, without holding the inbox lock during that call.
+// A crashed dispatcher leaves a bounded lease. A retry always uses the same message ID.
+NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *)) {
+    if (!CCBridgeSafeSessionId(session)) return nil;
+    return CCBridgeWithLock([@"inbox-" stringByAppendingString:session], ^id {
+        if (!CCBridgeEnabled() || ![CCBridgeOptions()[@"wake"] boolValue] ||
+            !CCBridgeSessionLive(CCBridgeReadSession(session))) return nil;
+        NSDictionary *head = OrderedInboxLocked(session).firstObject;
+        if (!head) return nil;
+        NSDictionary *receipt = CCBridgeReadReceipt(head[@"id"]);
+        if (!receipt || NumberValue(receipt[@"noticeUntil"]) > CCPetsMilliseconds()) return nil;
+        if ([receipt[@"noticeAccepted"] boolValue] && [head[@"to"][@"provider"] isEqual:@"Codex"]) {
+            // The inbox lock cannot be acquired during output. A surviving claimed file
+            // here means an interrupted consumer: retry the same ID before advancing.
+            NSString *claimed = [SessionDirectory(@"claimed", session) stringByAppendingPathComponent:
+                [head[@"id"] stringByAppendingPathExtension:@"json"]];
+            if (![NSFileManager.defaultManager fileExistsAtPath:claimed]) return nil;
+        }
+        NSString *line = format(head);
+        CCBridgeUpdateReceipt(head[@"id"], @{@"wakeLine": line, @"noticeUntil": @(CCPetsMilliseconds() + (long long)(lease * 1000)),
+            @"noticeAccepted": @NO, @"noWake": @NO, @"transport": @{@"kind": @"inbox"}});
+        NSMutableDictionary *reserved = [head mutableCopy];
+        reserved[@"wakeLine"] = line;
+        return reserved;
+    });
+}
+
+static NSArray<NSDictionary *> *ClaimInbox(id sessionId, BOOL single, NSString *noticeID, NSString *wakeLine, BOOL manual) {
     NSString *safe = CCBridgeSafeSessionId(sessionId);
-    if (!safe) return @[];
-    NSString *lock = CCBridgeAcquireLock([@"inbox-" stringByAppendingString:safe]);
+    if (!safe || (noticeID && !IsMessageId(noticeID))) return @[];
+    NSString *key = [@"inbox-" stringByAppendingString:safe];
+    NSString *lock = noticeID || wakeLine || manual ? WaitForLock(key) : CCBridgeAcquireLock(key);
     if (!lock) return @[];
     @try {
-        NSString *inbox = CCBridgeSubdirectory(@[@"inbox", safe]);
+        NSArray *entries = OrderedInboxLocked(safe);
+        if (single) {
+            NSDictionary *head = entries.firstObject;
+            NSDictionary *receipt = head ? CCBridgeReadReceipt(head[@"id"]) : nil;
+            BOOL eligible = manual || !NoticeReserved(receipt);
+            if (noticeID) eligible = [head[@"id"] isEqual:noticeID]; // queued by an older Bridge
+            else if (wakeLine) eligible = [receipt[@"wakeLine"] isEqual:wakeLine];
+
+            entries = head && eligible ? @[head] : @[];
+        }
         NSString *claimed = CCBridgeSubdirectory(@[@"claimed", safe]);
-        for (NSString *name in ListJSON(inbox)) {
-            NSString *source = [inbox stringByAppendingPathComponent:name];
-            NSString *destination = [claimed stringByAppendingPathComponent:name];
-            if ([NSFileManager.defaultManager fileExistsAtPath:destination]) continue;
-            if (rename(source.fileSystemRepresentation, destination.fileSystemRepresentation) != 0 && errno != ENOENT)
+        for (NSDictionary *entry in entries) {
+            NSString *name = [entry[@"id"] stringByAppendingPathExtension:@"json"];
+            NSString *dest = [claimed stringByAppendingPathComponent:name];
+            if ([NSFileManager.defaultManager fileExistsAtPath:dest]) continue;
+            NSString *source = [SessionDirectory(@"inbox", safe) stringByAppendingPathComponent:name];
+            if (rename(source.fileSystemRepresentation, dest.fileSystemRepresentation) != 0)
                 [NSException raise:@"CCBridgeInbox" format:@"%@: %s", source, strerror(errno)];
         }
-        NSMutableArray *messages = [NSMutableArray array];
-        for (NSString *name in ListJSON(claimed)) {
-            NSString *file = [claimed stringByAppendingPathComponent:name];
-            id message = CCBridgeReadJSON(file);
-            if (![message isKindOfClass:NSDictionary.class] || !IsMessageId(message[@"id"])) continue;
-            if (IsTerminalStatus(CCBridgeReadReceipt(message[@"id"])[@"status"])) {
-                unlink(file.fileSystemRepresentation);
-                continue;
-            }
-            if (CCPetsMilliseconds() - NumberValue(message[@"createdAt"]) > CCBridgeMessageTTL) {
-                CCBridgeUpdateReceipt(message[@"id"], @{@"status": @"expired"});
-                unlink(file.fileSystemRepresentation);
-                continue;
-            }
-            [messages addObject:message];
-        }
-        if (messages.count == 0) CCBridgeReleaseLock(lock);
-        return messages;
+        if (!entries.count) CCBridgeReleaseLock(lock);
+        return entries;
     } @catch (NSException *exception) {
         CCBridgeReleaseLock(lock);
         @throw;
     }
+}
+
+NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId) {
+    return ClaimInbox(sessionId, NO, nil, nil, NO);
+}
+
+NSArray<NSDictionary *> *CCBridgeClaimInboxHead(id sessionId, NSString *noticeID, NSString *wakeLine, BOOL manual) {
+    return ClaimInbox(sessionId, YES, noticeID, wakeLine, manual);
 }
 
 void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSString *transport) {
@@ -773,30 +864,13 @@ void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSStri
 NSUInteger CCBridgePendingCount(id sessionId) {
     NSString *safe = CCBridgeSafeSessionId(sessionId);
     if (!safe) return 0;
-    return ListJSON(CCBridgeSubdirectory(@[@"inbox", safe])).count +
-        ListJSON(CCBridgeSubdirectory(@[@"claimed", safe])).count;
-}
-
-static NSString *SessionDirectory(NSString *kind, NSString *sessionId) {
-    return [[CCBridgeStateDirectory() stringByAppendingPathComponent:kind] stringByAppendingPathComponent:sessionId];
-}
-
-NSString *CCBridgeOldestPendingMessageName(id sessionId) {
-    NSString *safe = CCBridgeSafeSessionId(sessionId);
-    if (!safe) return nil;
-    NSString *oldest = nil;
-    for (NSString *kind in @[@"inbox", @"claimed"]) {
-        for (NSString *name in ListJSON(SessionDirectory(kind, safe))) {
-            if (!IsMessageId(name.stringByDeletingPathExtension)) continue;
-            if (!oldest || [name compare:oldest] == NSOrderedAscending) oldest = name;
-            break;
-        }
-    }
-    return oldest;
+    return ListJSON(SessionDirectory(@"inbox", safe)).count +
+        ListJSON(SessionDirectory(@"claimed", safe)).count;
 }
 
 // 调用方持有该信箱的锁。空目录一并删掉，否则已退出的会话会在状态目录里留下痕迹。
 static void AbandonInboxLocked(NSString *sessionId, NSString *reason) {
+    unlink([SessionDirectory(@"inbox", sessionId) stringByAppendingPathComponent:@".sequence"].fileSystemRepresentation);
     for (NSString *kind in @[@"inbox", @"claimed"]) {
         NSString *directory = SessionDirectory(kind, sessionId);
         for (NSString *name in ListJSON(directory)) {

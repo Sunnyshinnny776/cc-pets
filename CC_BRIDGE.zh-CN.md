@@ -77,7 +77,7 @@ Agent 会调用这些 MCP 工具：
 | 工具 | 说明 |
 | --- | --- |
 | `list_agents` | 列出在线会话：名字 [ref]、CLI、忙闲、所在终端（tty）、启动时间、目录。名字就是地址；只有重名时才需要写成 `名字 [ref]`。 |
-| `send_message` | 发消息；`notify_when_idle: true` 时，对方下次完成回合后你会收到一条一次性空闲通知。这不代表对方已处理这条消息。 |
+| `send_message` | 发消息；可选 `summary` 是 15 字以内的摘要，不填时取正文开头。`notify_when_idle: true` 时，对方下次完成回合后你会收到一条一次性空闲通知。这不代表对方已处理这条消息。 |
 | `set_name` | 修改当前会话的名字。 |
 | `reserve_files` | 预留即将修改的文件或目录（支持 glob），与他人预留重叠时返回冲突列表。 |
 | `release_files` | 释放本会话的预留。 |
@@ -156,7 +156,7 @@ cc-pets bridge enable --agy-app=on
 
 重启 App 加载 Sidecar 和 Bridge MCP。在每个希望收信的对话中启动一轮，然后用 `cc-pets bridge status`
 或在另一个会话中调用 `list_agents` 找到它的 Bridge 名称。保持 App 运行，Sidecar 才能唤醒对话。
-开启自动唤醒后，Sidecar 通过 `agentapi` 向原对话提交固定的唤醒提示。Hook 会将队友的正文另行作为用户消息送入，并附上 Bridge 来源标头。
+开启自动唤醒后，Sidecar 通过 `agentapi` 把队首摘要显示在原对话里。Hook 通过 `systemMessage` 注入对应的队友正文和回信地址。
 
 Sidecar 使用 App 默认的 `~/.gemini` 根目录。`cc-pets bridge configure --agy-app=off` 会移除 CC Pets 管理的
 Sidecar 和对应的 App 设置。[Google Sidecars 文档](https://antigravity.google/docs/sidecars#agentapi)
@@ -291,12 +291,22 @@ Claude Code 的 watcher 在会话启动和每轮结束时挂上，新挂上的�
 `cc-pets bridge status` 与 `cc-pets doctor` 会检测当前版本；不支持时 CC Bridge 仍可使用，
 发给 Codex 的消息会先进信箱，由对方调用 `check_inbox` 或在下次输入时带入。
 
+每个收件箱在写入消息时分配递增序号。并发发送按成功入箱的顺序投递。升级前的存量消息按原有 ID 顺序优先处理。
+
+四端的收件提醒都形如 `● cc-bridge · piglet · 新消息提醒：测试一下`。宠物名使用英文，自定义名和摘要保留原文；消息 ID 仅用于内部投递。
+
+- Codex 和 agy App 每次只提醒队首，分别由 `UserPromptSubmit` 和 `PreInvocation` 注入一条正文。相同摘要也按入箱顺序交付。
+- Claude 的 watcher 每次投递一条，Claude Code 2.1.314 及以上版本的终端 Mod 在 hook 下方显示摘要。Bridge 为已登记的 Claude 账号安装本地插件 `cc-bridge-notices@cc-pets-local`。agy CLI 在下一次 `PreInvocation` 时取一条。
+- 已有正文时直接处理。缺少正文时，`check_inbox()` 可补取队首。决定回信时，使用 `send_message` 将回信正文发给信封指定的来源地址。
+
+命令行发送可以用 `cc-pets bridge send --summary "<摘要>" <to> <消息…>` 指定摘要。
+
 发送方只会收到"已送达队列 / 已放入信箱 / 无法投递"这类回执。送达不代表对方已读，也不代表对方同意。
 
 信箱消息认领后保留在 `claimed`，完整输出并刷新输出流成功后才确认。进程异常退出时，下一次
 hook、watcher 或 `check_inbox` 会恢复未确认消息。在输出已到达宿主、确认尚未落盘的瞬间崩溃，
 恢复后可能重复投递同一个消息 ID；目前没有宿主确认协议，无法保证恰好一次送达。
-`codex queue` 超时时无法确定消息是否已入队，消息会同时放进信箱，发送方会收到可能重复的提示，两份消息的 ID 相同。
+发给 Codex 的正文只存在信箱里一份；`codex queue` 超时或失败时最多多一行提醒，不会重复投递正文。
 会话崩溃或被杀时不会触发 `SessionEnd`：下一次查询在线列表时发现它已离线，或下一个会话启动时，
 它未投递的消息会被清理，回执标记为 undeliverable，空闲订阅也一并移除。
 共享 app-server 的 Codex 线程在后台运行：关闭终端标签后，线程不会立刻结束，要等 app-server 卸载它才触发 `SessionEnd`，

@@ -84,11 +84,11 @@ NSString *CCBridgeEnqueueInbox(NSDictionary *message);
 NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *receiptPatch);
 // 认领并持有信箱锁：恢复上次未确认的 claimed；调用方必须在输出后 FinishInbox。
 NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId);
+NSArray<NSDictionary *> *CCBridgeClaimInboxHead(id sessionId, NSString *noticeID, NSString *wakeLine, BOOL manual);
+NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *));
 // transport 非 nil 表示输出成功；nil 保留消息供重试。两种情况都会释放锁。
 void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSString *transport);
 NSUInteger CCBridgePendingCount(id sessionId);
-// 无锁查看信箱中最早的消息文件名，不读取或认领正文。
-NSString *CCBridgeOldestPendingMessageName(id sessionId);
 // 会话结束：信箱里还没投出去的消息标记为 undeliverable。
 void CCBridgeAbandonInbox(id sessionId);
 // 同上，但用于没有 SessionEnd 的离线会话（崩溃、被杀）：连同它的空闲订阅一起清掉；锁繁忙或会话又上线时不动。

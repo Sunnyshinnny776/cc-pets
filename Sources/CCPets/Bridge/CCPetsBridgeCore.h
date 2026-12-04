@@ -3,7 +3,8 @@
 // CC Bridge 的业务逻辑：身份识别、目标解析、消息封装、按目标 CLI 选择投递方式，以及文件预留。
 //
 // 投递路径（均为官方公开机制）：
-//   - 目标是 Codex：`codex queue --thread <id> --message <text>`。空闲时立即唤醒，忙碌时排到当前回合之后。
+//   - 目标是 Codex：正文先进信箱，再用 `codex queue --thread <id> --message <提醒>` 只投一行到信提醒。
+//     空闲时立即唤醒，忙碌时排到当前回合之后；正文由 UserPromptSubmit hook 注入或 check_inbox 读取。
 //     发给已关闭会话的消息会被 Codex 持久化并在 resume 时自动执行，所以投递前必须确认目标在线。
 //   - 目标是 Claude：写入信箱，由 asyncRewake watcher 认领后以 exit 2 唤醒或注入；watcher 不在时，
 //     由 UserPromptSubmit hook 在用户下次输入时注入。
@@ -26,9 +27,20 @@ NSDictionary *CCBridgeIdentifySelfForSession(id sessionId, NSString **failure);
 NSDictionary *CCBridgeResolveTarget(id address, NSArray<NSDictionary *> *sessions);
 NSString *CCBridgeFormatEnvelope(NSDictionary *message);
 
-// 返回 @{receipt} 或 @{error}。
-NSDictionary *CCBridgeSendMessage(NSDictionary *from, NSDictionary *to, id body, BOOL notifyWhenIdle, BOOL system);
-NSDictionary *CCBridgeSendMessageWithAttachments(NSDictionary *from, NSDictionary *to, id body, id paths, BOOL notifyWhenIdle);
+// 消息摘要：发送方给的 summary 或正文开头，压成一行、最多 15 个字。收发两边的一行提醒都用它。
+extern const NSUInteger CCBridgeSummaryLimit;
+NSString *CCBridgeNormalizeSummary(id summary, id body);
+NSString *CCBridgeMessageSummary(NSDictionary *message);
+// 收件方可见的提示仅包含 Bridge 前缀、发件人和摘要。WakeMessageID 兼容升级前已排队的提醒。
+NSString *CCBridgeNoticePrefix(void);
+NSString *CCBridgeNoticeLine(NSDictionary *message);
+NSString *CCBridgeWakeMessageID(id prompt);
+NSDictionary *CCBridgeDispatchCodexHead(NSString *session);
+NSString *CCBridgeSentLine(NSDictionary *message);
+
+// 返回 @{receipt} 或 @{error}。summary 可为 nil，缺省取正文开头。
+NSDictionary *CCBridgeSendMessage(NSDictionary *from, NSDictionary *to, id body, id summary, BOOL notifyWhenIdle, BOOL system);
+NSDictionary *CCBridgeSendMessageWithAttachments(NSDictionary *from, NSDictionary *to, id body, id summary, id paths, BOOL notifyWhenIdle);
 // 目标会话进入空闲时，给订阅者各发一条一次性通知。
 void CCBridgeSendIdleNotices(NSDictionary *target, NSArray<NSString *> *subscribers);
 NSString *CCBridgeReceiptSummary(NSDictionary *receipt, NSDictionary *target);

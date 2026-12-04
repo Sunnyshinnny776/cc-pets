@@ -17,6 +17,7 @@ NSArray<NSString *> *CCBridgeInstallForProfile(NSDictionary *profile, NSDictiona
 NSArray<NSString *> *CCBridgeUninstallForProfile(NSDictionary *profile, BOOL unregisterMcp, NSDictionary *oldOptions);
 // CC_BRIDGE_SKIP_MCP=1 时不碰 claude / codex 的 MCP 注册（测试用）。
 BOOL CCBridgeShouldTouchMCP(void);
+void CCBridgeCleanNoticePluginFiles(void);
 
 // 自动唤醒 Codex 依赖 `codex queue`；不支持时返回一句说明，支持时返回 nil。
 NSString *CCBridgeDescribeCodexQueue(NSDictionary *probe);

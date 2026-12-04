@@ -120,6 +120,8 @@ for ide_plugin in cc-pets-terminal.zip cc-pets-terminal.vsix; do
   cp "${PROJECT_DIR}/Resources/IDEPlugins/${ide_plugin}" "${BUILD_DIR}/IDEPlugins/"
   cp "${PROJECT_DIR}/Resources/IDEPlugins/${ide_plugin}" "${APP_RESOURCES_DIR}/IDEPlugins/"
 done
+/usr/bin/ditto "${PROJECT_DIR}/Resources/ClaudeMarketplace" "${BUILD_DIR}/ClaudeMarketplace"
+/usr/bin/ditto "${PROJECT_DIR}/Resources/ClaudeMarketplace" "${APP_RESOURCES_DIR}/ClaudeMarketplace"
 # 默认台词。代码里不再留内置词库，这个文件就是默认台词的唯一来源，
 # 首次启动时被拷到 ~/.cc-pets/phrases.txt。
 # 裸二进制旁边也放一份：直接跑 .build/release/cc-pets 时没有 app bundle。
