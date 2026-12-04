@@ -46,6 +46,11 @@ truth for the version.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
 
+## [2.6.0-beta.17] - 2026-12-04
+
+- Show concise Bridge arrival notices and deliver concurrent messages in inbox order. Claude Code terminals can display summaries through the bundled notice plugin.
+- Preserve Codex tab nicknames and status card navigation when a terminal reconnects.
+
 ## [2.6.0-beta.16] - 2026-12-02
 
 - Resume a Codex conversation from another directory and click its status card to return to the terminal where you resumed it. The Bridge tab nickname follows the conversation.
