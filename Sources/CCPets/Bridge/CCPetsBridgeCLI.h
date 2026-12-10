@@ -10,3 +10,5 @@
 int CCBridgeCommandMain(NSArray<NSString *> *arguments);
 NSDictionary *CCBridgeHandleAntigravityHook(NSString *event, NSDictionary *payload);
 void CCBridgeFinishAntigravityHook(BOOL written);
+// Codex 的到信提醒由 bridge hook 决定是否开始新回合，桌宠事件也由它记录；桌宠自己的 hook 应跳过。
+BOOL CCBridgeOwnsPromptEvent(NSDictionary *payload);

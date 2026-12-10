@@ -127,7 +127,7 @@ NSNotificationName const CCPetsWorkbenchQuotasDidChangeNotification = @"CCPetsWo
 
 - (void)focusWorkbenchSessionWithID:(NSString *)sessionID {
     NSDictionary *record = sessionID ? self.agentSessionRecords[sessionID] : nil;
-    NSDictionary *target = [record[@"terminal"] isKindOfClass:NSDictionary.class] ? record[@"terminal"] : nil;
+    NSDictionary *target = [self focusTargetForRecord:record];
     if (target.count > 0) ActivateTerminalFocusTarget(target);
 }
 

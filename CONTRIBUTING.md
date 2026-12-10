@@ -35,6 +35,16 @@ to bypass the cache and compile with the original clang command. This does not r
 or write this cache. The existing `cc-pets clean` command removes these artifacts
 along with the application's other caches.
 
+## Signing the npm release
+
+The release Mac needs the `CC Pets Release` identity and its private key in Keychain. `release-signing.sha1` pins the public certificate. Keep a password-protected backup of the identity.
+
+Run `npm pack` to test, build and sign the universal app and CLI. Each release embeds the same signed `Resources/RemoteHelper/cc-pets-remote` in the app. Its SHA-256 is pinned in `Resources/RemoteHelper/sha256`. Both the CLI and the app launch that helper; Keychain authorizes its code hash separately from the app version. Source installations keep the matching development helper in `.cc-pets-remote` beside the installed app. Keep this directory with the app if moving it. Development helpers are bound to their host builds and may require fresh authorization.
+
+Slack is the first provider. Add future providers to the same helper and keep each provider’s Keychain items separate. To ship a change to the helper itself, run `zsh scripts/build-remote-helper.zsh --publisher Resources/RemoteHelper/cc-pets-remote` on the signing Mac. Review the new binary and digest together. Replacing this artifact may require users to grant access again. Keep it unchanged for ordinary app updates. On migration, test the existing saved credentials through Remote Connections, authorize both items if prompted and verify silent access after a second upgrade.
+
+Run `zsh tests/remote-helper-upgrade.zsh` on a Mac with Keychain Services to verify this boundary. It uses a disposable file keychain, suppresses system prompts, and mocks the Slack network requests. Two distinct clients reuse the same helper; a changed helper must be denied.
+
 ## Branch and release policy
 
 Develop, test, and prepare preview releases on `publish`. Preview releases must be

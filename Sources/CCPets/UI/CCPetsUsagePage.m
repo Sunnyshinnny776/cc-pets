@@ -101,7 +101,7 @@ NSArray<NSArray<NSString *> *> *CCPetsUsageMetricItems(NSString *totalTitle, NSD
     unsigned long long background = Count(sum, @"background");
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     if (write > 0) [notes addObject:[NSString stringWithFormat:L(@"Includes %@ cache write"), CCPetsFormatTokens(write)]];
-    if (background > 0) [notes addObject:[NSString stringWithFormat:L(@"Background %@ · breakdown unavailable"), CCPetsFormatTokens(background)]];
+    if (background > 0) [notes addObject:[NSString stringWithFormat:L(@"Background usage %@"), CCPetsFormatTokens(background)]];
     NSString *hit = side > 0 ? [NSString stringWithFormat:L(@"Hit rate %.0f%%"), 100.0 * read / side]
         : L(@"No cache reads yet");
     return @[
@@ -426,9 +426,6 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
 
     NSMutableDictionary *sum = SummedCounts([self.entries valueForKey:@"counts"]);
     [self.form addView:[self kpiStripWithSum:sum rangeDays:rangeDays]];
-    if (Count(sum, @"background") > 0) {
-        [self.form addFootnote:L(@"Background usage is included in the total. Its input, output and cache breakdown is unavailable; the corresponding metrics cover recorded details only.")];
-    }
     [self.form addView:[self chartCardView]];
     if (self.entries.count > 0) [self.form addView:[self modelTable]];
     [self renderChart];
@@ -463,7 +460,8 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
 - (NSView *)chartCardView {
     CCPetsCardView *card = [CCPetsCardView new];
     self.chartTitle = CCPetsLabel(@"", 13, NSFontWeightSemibold, CCPetsInkColor());
-    self.chartHint = CCPetsLabel(@"", 11, NSFontWeightRegular, CCPetsTertiaryInkColor());
+    self.chartHint = CCPetsLabel(L(@"Click it again in the legend or the table to go back to all models."), 11, NSFontWeightRegular, CCPetsTertiaryInkColor());
+    self.chartHint.hidden = YES;
     [self.chartHint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
         forOrientation:NSLayoutConstraintOrientationHorizontal];
     CCPetsUsageChartView *chart = [CCPetsUsageChartView new];
@@ -477,23 +475,26 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
     if (self.entries.count == 0) {
         empty = CCPetsLabel(L(@"No usage in this period."), 12, NSFontWeightRegular, CCPetsTertiaryInkColor());
     }
-    NSMutableArray<NSView *> *views = [NSMutableArray arrayWithArray:@[self.chartTitle, self.chartHint,
-        self.metricControl, chart, rule, legend]];
+    NSStackView *titles = [NSStackView stackViewWithViews:@[self.chartTitle, self.chartHint]];
+    titles.orientation = NSUserInterfaceLayoutOrientationVertical;
+    titles.alignment = NSLayoutAttributeLeading;
+    titles.spacing = 1;
+    NSView *spacer = [NSView new];
+    [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *header = [NSStackView stackViewWithViews:@[titles, spacer, self.metricControl]];
+    header.alignment = NSLayoutAttributeTop;
+    header.spacing = 5;
+    NSMutableArray<NSView *> *views = [NSMutableArray arrayWithArray:@[header, chart, rule, legend]];
     if (empty) [views addObject:empty];
     for (NSView *view in views) {
         view.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:view];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [self.chartTitle.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
-        [self.chartTitle.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
-        [self.chartTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.metricControl.leadingAnchor constant:-10],
-        [self.chartHint.topAnchor constraintEqualToAnchor:self.chartTitle.bottomAnchor constant:1],
-        [self.chartHint.leadingAnchor constraintEqualToAnchor:self.chartTitle.leadingAnchor],
-        [self.chartHint.trailingAnchor constraintLessThanOrEqualToAnchor:self.metricControl.leadingAnchor constant:-10],
-        [self.metricControl.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
-        [self.metricControl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
-        [chart.topAnchor constraintEqualToAnchor:self.chartHint.bottomAnchor constant:10],
+        [header.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [header.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [header.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [chart.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
         [chart.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
         [chart.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
         [chart.heightAnchor constraintEqualToConstant:230],
@@ -539,13 +540,11 @@ static const NSTimeInterval UsagePageRefreshInterval = 60;
     for (NSDictionary *entry in self.entries) {
         if ([entry[@"key"] isEqualToString:self.selectedKey]) selected = entry;
     }
+    self.chartHint.hidden = selected == nil;
     if (selected) {
         self.chartTitle.stringValue = [NSString stringWithFormat:@"%@ · %@", ModelTitle(selected[@"model"]), metricName];
-        self.chartHint.stringValue = L(@"Click it again in the legend or the table to go back to all models.");
     } else {
         self.chartTitle.stringValue = metricName;
-        self.chartHint.stringValue = self.entries.count > 1
-            ? L(@"Stacked by model. Click a model below to see only that one.") : @"";
     }
 
     NSMutableArray<NSDictionary *> *series = [NSMutableArray array];
@@ -729,7 +728,7 @@ static const CGFloat ModelShareWidth = 130, ModelNumberWidth = 66, ModelRateWidt
         L(@"Output"), CCPetsFormatTokens(Count(counts, @"output"))];
     if (Count(counts, @"background") > 0) {
         row.toolTip = [row.toolTip stringByAppendingFormat:@"\n%@",
-            [NSString stringWithFormat:L(@"Background %@ · breakdown unavailable"),
+            [NSString stringWithFormat:L(@"Background usage %@"),
                 CCPetsFormatTokens(Count(counts, @"background"))]];
     }
     return row;

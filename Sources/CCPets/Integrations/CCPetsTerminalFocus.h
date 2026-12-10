@@ -24,11 +24,17 @@ int RegisterCodexLaunch(void);
 BOOL RegisterCodexLaunchForProcess(pid_t pid, NSString *cwd, NSDictionary *terminal,
     NSTimeInterval launchedAt);
 NSDictionary *CodexLaunchTerminalForThread(NSString *thread, NSDictionary *payload);
-BOOL CodexHasTerminalTitleLaunch(NSString *cwd);
+// pending requests a retry; a nonempty provisional target belongs to the live foreground TUI.
+NSDictionary *ResolveCodexLaunchTerminal(NSString *thread, NSDictionary *payload, BOOL *pending);
+BOOL CodexHasRegisteredLaunch(void);
+NSDictionary *CodexTerminalForRecordedSession(NSDictionary *record);
 
-// Terminal / iTerm2 / Ghostty 按 TTY 精确选择；JetBrains IDE 和 VS Code 家族通过插件/扩展
-// 异步聚焦。YES 表示已执行或已交给插件处理，其他终端在无扩展模式下激活应用。
+// Terminal / iTerm2 / Ghostty 按 TTY 精确选择；Rex 按分屏 ID、JetBrains IDE 和 VS Code 家族通过
+// 插件/扩展异步聚焦。YES 表示已执行或已交给插件处理，其他终端在无扩展模式下激活应用。
 BOOL ActivateTerminalFocusTarget(NSDictionary *target);
+
+// Rex 目标缺少分屏 ID 时按 TTY 补上；补不到或不是 Rex 时原样返回。
+NSDictionary *TerminalFocusTargetWithRexBlock(NSDictionary *target);
 
 // 回跳目标的候选 bundle ID，按优先级排列，已去重去空。
 NSArray<NSString *> *TerminalFocusBundleCandidates(NSDictionary *target);

@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "CCPetsBridge.h"
+#import "CCPetsBridgeStore.h"
 #import <unistd.h>
 
 // 桌宠读取 CC Bridge 状态的只读视图：会话名、最近送达、信箱积压、开关。
@@ -85,6 +86,12 @@ int main(void) {
             return EXIT_FAILURE;
         }
 
+        WriteJSON(sessions, @"moving.json", @{@"session": @"moving", @"provider": @"Codex", @"startedAt": @1000});
+        if (!Check(CCBridgeSetSessionTerminal(@"moving", @{@"tty": @"ttys002"}, 2, @1000) &&
+                   !CCBridgeSetSessionTerminal(@"moving", @{@"tty": @"ttys001"}, 1, @1000) &&
+                   !CCBridgeSetSessionTerminal(@"moving", @{}, 3, @900) &&
+                   [CCBridgeReadSession(@"moving")[@"tty"] isEqual:@"ttys002"],
+                   @"迟到的标题重试不能覆盖新终端或重建的会话")) return EXIT_FAILURE;
         double now = NSDate.date.timeIntervalSince1970 * 1000.0;
         NSString *sent = [root stringByAppendingPathComponent:@"sent"];
         WriteJSON(sent, @"m1.json", @{@"id": @"m1", @"status": @"delivered", @"body": @"SECRET-BODY",

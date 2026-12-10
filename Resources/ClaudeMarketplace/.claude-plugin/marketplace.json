@@ -1,0 +1,7 @@
+{
+  "name": "cc-pets-local",
+  "owner": { "name": "CC Pets" },
+  "plugins": [
+    { "name": "cc-bridge-notices", "source": "./cc-bridge-notices" }
+  ]
+}
