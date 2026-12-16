@@ -457,9 +457,8 @@ static double BreathRange(double low, double high) {
     if (self.activeClip) return;
     if (self.enhancement.fixedIdleFrame && self.rowIndex == 0 && !self.oneShot) return;
     if (self.idleLayers && self.rowIndex == 0 && !self.oneShot) {
-        if (self.enhancement.parts) return;
         NSPoint delta = NSZeroPoint;
-        if (self.window && !self.reduceMotion) {
+        if (self.idleLayers.needsGazeDirection && self.window && !self.reduceMotion) {
             NSPoint mouse = self.window.mouseLocationOutsideOfEventStream;
             delta = NSMakePoint(mouse.x - NSMidX(self.frame), mouse.y - NSMidY(self.frame));
         }

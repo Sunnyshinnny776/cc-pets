@@ -57,10 +57,43 @@ static inline BOOL CCPetsValidParts(NSArray *parts) {
             !CCPetsNumberInRange(anchor[0], 0, 1) || !CCPetsNumberInRange(anchor[1], 0, 1)) return NO;
         NSString *motion = part[@"motion"];
         if ([motion isEqual:@"static"]) continue;
-        if (![@[@"spin", @"sway", @"pulse"] containsObject:motion] ||
+        if ([motion isEqual:@"blink"]) {
+            id pose = part[@"pose"] ?: @"open";
+            if (![@[@"open", @"closed"] containsObject:pose]) return NO;
+            id gaze = part[@"gaze"];
+            if (gaze && gaze != (__bridge id)kCFBooleanTrue && gaze != (__bridge id)kCFBooleanFalse) return NO;
+            if ([gaze boolValue] && [pose isEqual:@"closed"]) return NO;
+            continue;
+        }
+        if ([motion isEqual:@"twitch"]) {
+            if (!CCPetsNumberInRange(part[@"degrees"], -12, 12) ||
+                fabs([part[@"degrees"] doubleValue]) < 0.5) return NO;
+            continue;
+        }
+        if (![@[@"spin", @"sway", @"pulse", @"swish"] containsObject:motion] ||
             !CCPetsIntegerInRange(part[@"periodMs"], 400, 60000)) return NO;
-        if ([motion isEqual:@"sway"] && !CCPetsNumberInRange(part[@"degrees"], 1, 45)) return NO;
+        if (([motion isEqual:@"sway"] || [motion isEqual:@"swish"]) &&
+            !CCPetsNumberInRange(part[@"degrees"], 1, 45)) return NO;
         if ([motion isEqual:@"pulse"] && !CCPetsNumberInRange(part[@"minOpacity"], 0, 1)) return NO;
     }
     return YES;
+}
+
+// Legacy six-part atlases use the same player as user-authored layers.
+static inline NSArray *CCPetsLegacyCatParts(void) {
+    return @[
+        @{@"motion": @"swish", @"anchor": @[@0.66,@0.83], @"periodMs": @6800, @"degrees": @10},
+        @{@"motion": @"twitch", @"anchor": @[@0.34,@0.30], @"degrees": @5.5},
+        @{@"motion": @"twitch", @"anchor": @[@0.66,@0.30], @"degrees": @(-5.5)},
+        @{@"motion": @"static", @"anchor": @[@0.5,@0.5]},
+        @{@"motion": @"blink", @"anchor": @[@0.39,@0.43], @"gaze": @YES},
+        @{@"motion": @"blink", @"anchor": @[@0.61,@0.43], @"gaze": @YES}
+    ];
+}
+
+static inline NSArray *CCPetsLayerParts(NSDictionary *layers) {
+    if (![layers isKindOfClass:NSDictionary.class]) return nil;
+    if ([layers[@"layout"] isEqual:@"cat-v1"]) return CCPetsLegacyCatParts();
+    if ([layers[@"layout"] isEqual:@"parts-v1"] && CCPetsValidParts(layers[@"parts"])) return layers[@"parts"];
+    return nil;
 }

@@ -20,6 +20,7 @@ NSString *STWorkspace(NSString *name);
 NSString *STRun(NSString *output);
 NSDictionary *STInstall(NSString *source, NSString *name, NSString *mode);
 NSDictionary *STRuntimeFiles(NSString *source);
+NSUInteger STExportLayers(NSString *source, NSString *output);
 NSString *STSourceName(NSString *source);
 NSString *STSourcePath(NSString *source);
 extern const NSUInteger STSheetLimit, STAssetLimit, STPixelBudget;

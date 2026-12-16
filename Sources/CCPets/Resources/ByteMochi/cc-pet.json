@@ -3,10 +3,6 @@
   "rows": 9,
   "sha256": "ac42c840f84369f0c2cfa2fb5de7e473fc22a292462bfc6e0f0c0c3622048de7",
   "sampling": "smooth",
-  "blink": {
-    "closed": 2,
-    "open": 1
-  },
   "profile": "byte-mochi-v1",
   "behavior": {
     "motion": "layered",
@@ -22,7 +18,15 @@
     }
   },
   "idleLayers": {
-    "layout": "cat-v1",
+    "layout": "parts-v1",
+    "parts": [
+      {"motion": "swish", "anchor": [0.66, 0.83], "periodMs": 6800, "degrees": 10},
+      {"motion": "twitch", "anchor": [0.34, 0.30], "degrees": 5.5},
+      {"motion": "twitch", "anchor": [0.66, 0.30], "degrees": -5.5},
+      {"motion": "static", "anchor": [0.5, 0.5]},
+      {"motion": "blink", "anchor": [0.39, 0.43], "gaze": true},
+      {"motion": "blink", "anchor": [0.61, 0.43], "gaze": true}
+    ],
     "sha256": "a3df9d5fa804b799149f2af0abb31ae1fbbff38d28c335740c1ff2e179fa24dc"
   },
   "clips": {

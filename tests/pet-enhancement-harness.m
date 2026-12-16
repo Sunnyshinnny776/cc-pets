@@ -1,4 +1,5 @@
 #import "PetView+Private.h"
+#import "CCPetsPetValidation.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <assert.h>
 
@@ -190,6 +191,32 @@ static void VerifyObject(PetView *view, NSString *path, NSMutableDictionary *con
     [view updateBreathingAnimation];
     assert(![subject animationForKey:@"breath"] && ![accessory animationForKey:@"breath"]);
     view.reduceMotion = NO;
+    // A closed-eye overlay on an open face follows the head and supersedes the old full-body blink.
+    NSDictionary *eyelids = @{@"motion": @"blink", @"pose": @"closed", @"anchor": @[@0.5,@0.5]};
+    layers[@"parts"] = @[body, eyelids];
+    config[@"behavior"] = @{@"motion": @"layered", @"breathing": @{@"body": @0, @"chest": @[@0.5,@0.7]}};
+    config[@"clips"] = @{@"blink": entry, @"accent": entry};
+    assert([data writeToFile:[dir stringByAppendingPathComponent:@"blink.png"] atomically:YES]);
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"eyes" rowCount:9 spritePath:path];
+    [view updateLayer];
+    [view startBreathAtTime:CACurrentMediaTime()];
+    CALayer *patch = view.idleLayers.root.sublayers[1];
+    assert(!patch.opacity && !view.idleLayers.needsGazeDirection);
+    assert(view.enhancement.clips[@"blink"] && ![view.enhancement.idleActions containsObject:@"blink"]);
+    assert([view.enhancement.idleActions containsObject:@"stretch"]);
+    // The harness has no NSWindow, so tick the layers directly to keep breathing active.
+    for (int i = 0; i < 7; i++) [view.idleLayers tickLookingToward:CGPointMake(50, 30)];
+    CAKeyframeAnimation *close = (id)[patch animationForKey:@"blink"];
+    assert(close.duration == 0.19 && [close.values[2] isEqual:@1] && [close.values.lastObject isEqual:@0]);
+    assert(![patch animationForKey:@"gazeX"] && [patch animationForKey:@"breath"]);
+    [view.idleLayers setVisible:YES reduceMotion:YES lowPower:NO];
+    for (int i = 0; i < 40; i++) [view.idleLayers tickLookingToward:CGPointMake(50, 30)];
+    assert(!patch.animationKeys.count && !patch.opacity);
+    layers[@"parts"] = @[spin, body];
+    Save(config, sidecar);
+    assert([[CCPetsPetEnhancement loadForSprite:path rowCount:9].idleActions containsObject:@"blink"]);
+    config[@"clips"] = @{@"standby": entry, @"resume": entry, @"accent": entry};
     layers[@"parts"] = @[@{@"motion": @"spin", @"periodMs": @1}, pulse];
     Save(config, sidecar);
     [view applySheet:view.sheet petID:@"invalid-parts" rowCount:9 spritePath:path];
@@ -227,6 +254,7 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
     assert(sheet && sheet.size.width == 3072 && sheet.size.height == 3744);
     [view applySheet:sheet petID:@"builtin:ByteMochi.webp" rowCount:9 spritePath:path];
     assert(view.enhancement.byteMochiActions && view.enhancement.clips.count == 7);
+    assert([view.enhancement.parts isEqual:CCPetsLayerParts(@{@"layout": @"cat-v1"})]);
     assert(view.enhancement.idleActions.count == 5);
     assert(view.enhancement.clips[@"yawn"].weight == 4 && view.enhancement.clips[@"yawn"].cooldown == 30);
     VerifyFurEdges(view.enhancement);
@@ -245,6 +273,9 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
     assert([layers.sublayers[1] animationForKey:@"breath"].beginTime > breath.beginTime);
     for (int i = 0; i < 7; i++) [view nextFrame:nil];
     assert([layers.sublayers[4] animationForKey:@"blink"]);
+    assert([layers.sublayers[4] animationForKey:@"gazeX"] && [layers.sublayers[5] animationForKey:@"gazeY"]);
+    assert([layers.sublayers[4] animationForKey:@"blink"].repeatCount ==
+           [layers.sublayers[5] animationForKey:@"blink"].repeatCount);
     for (int i = 0; i < 5; i++) [view nextFrame:nil];
     assert([layers.sublayers[1] animationForKey:@"twitch"] || [layers.sublayers[2] animationForKey:@"twitch"]);
     for (NSInteger row = 1; row <= 8; row++) {

@@ -61,13 +61,45 @@ cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --clips "$CLIPS" -
 
 - static 保持不动。spin 顺时针旋转一周。pulse 在全亮和 minOpacity（0 到 1）之间变化。
 - sway 需要 degrees（1 到 45），从原位旋转后返回。例 `{"motion":"sway","anchor":[0.5,0.82],"degrees":8,"periodMs":3400}`。
-- 所有动态部件的 periodMs 为一个周期，400 到 60000 毫秒。不同部件可用不同周期。系统减弱动态效果时显示原位。
+- spin、pulse、sway 和 swish 需要 periodMs，范围为 400 到 60000 毫秒。不同部件可用不同周期。系统减弱动态效果时显示原位。
 
 ```sh
 cc-pets studio build "$SOURCE" "$WORK/package" --kind machine --layers "$LAYERS" --clips "$CLIPS" --smooth
 ```
 
-检查 `sizes.png`、`preview.gif` 和各动作 GIF。分层预览只用于检查运动范围，桌面上的时间曲线和低功耗模式会有差异。图层或动作条带无法载入时回退原表。通用分层不会套用 ByteMochi 的六层猫专用逻辑。
+检查 `sizes.png`、`preview.gif` 和各动作 GIF。分层预览只用于检查运动范围，桌面上的时间曲线和低功耗模式会有差异。图层或动作条带无法载入时回退原表。
+
+## 眼睛与偶发动作
+
+Studio 1.2.0 起，自带宠物和用户制作的宠物共用 `parts-v1`。升级已分层的宠物时，先导出可编辑图层。只改工作区里的文件。没有图层的宠物按上节从零拆分。
+
+```sh
+LAYERS="$WORK/layers"
+cc-pets studio inspect "$SOURCE" "$LAYERS" --export-layers
+# 核对编号 PNG、layers.json 和已有的 breathing.json，完成修改后再打包。
+cc-pets studio repair "$SOURCE" "$WORK/package" --layers "$LAYERS"
+```
+
+**为已有睁眼主体补眨眼**。在主体上方追加一张等画布的透明闭眼补片，覆盖双眼和必要的周边底色，其他区域保持透明。补片必须完整遮住原眼睛，不能只叠一条闭眼线。若已有三层，则新增 `3.png`，在 layers.json 数组末尾追加 `{"motion":"blink","pose":"closed"}`。保留主体和前景的遮挡顺序。头发在眼睛前方时，将补片放在发丝下方并更新变动的图层编号。
+
+**分离睁眼图层**。适合新制作和需要眼神微动的角色。先在主体上画好闭眼姿势，再分别制作覆盖闭眼线的睁眼补片。双眼可合并成一层。示例按从后往前排列。
+
+```json
+[
+  {"motion":"swish","anchor":[0.66,0.83],"degrees":10,"periodMs":6800},
+  {"motion":"twitch","anchor":[0.34,0.30],"degrees":5.5},
+  {"motion":"twitch","anchor":[0.66,0.30],"degrees":-5.5},
+  {"motion":"static"},
+  {"motion":"blink","pose":"open","gaze":true},
+  {"motion":"blink","pose":"open","gaze":true}
+]
+```
+
+- blink 默认 pose 为 open。所有眼睛同步，正常待机时约每 3～7 秒眨一次，偶尔连眨。无需写 periodMs 或加入日常动作。旧的 blink 动作文件可保留，有眨眼图层时不会重复抽取。
+- gaze 默认关闭，仅用于睁眼补片。仅在用户选择眼神微动、且向两侧平移画布宽度的 1.2%、上下移动高度的 0.7% 都不会露底时启用。它独立于 11 行精灵图的方向跟随。没有眼睛就省略上述图层。
+- twitch 偶尔绕支点抖动，degrees 的绝对值为 0.5 到 12，正负控制方向。swish 为不等幅往复摆动，degrees 为 1 到 45。只为确实能独立活动的耳朵、尾巴或配饰启用。
+- 眨眼层自动跟随胸腹呼吸，无需写 followers。已有跟随项须为 gain 1、delayMs 0。修改图层顺序后，复核主体和所有跟随索引。原包启用了分层呼吸时必须保留校准后的 breathing.json。
+- 核对预览中约第 1 秒的单眨和第 3 秒的连眨，确认睁闭眼完整、无双重眼线、眼神移动不露底、头和脚不跳。预览固定演示动作，桌面按随机间隔播放。缺合适补片时明确说明，保留原动作。
 
 ## 分层呼吸
 

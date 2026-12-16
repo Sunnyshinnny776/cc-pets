@@ -218,17 +218,21 @@ static id DarkFurFrame(id image) {
     result->_cyclesUntilBlink = 2 + arc4random_uniform(4);
     NSUInteger remaining = 12000000;
     NSDictionary *layers = config[@"idleLayers"];
-    if ([layers isKindOfClass:NSDictionary.class] && [layers[@"layout"] isEqual:@"parts-v1"] &&
-        CCPetsValidParts(layers[@"parts"])) {
+    NSArray *parts = CCPetsLayerParts(layers);
+    if (parts) {
         NSString *file = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"layers.png"];
-        result->_idleLayers = [CCPetsClip framesAtPath:file digest:layers[@"sha256"] count:[layers[@"parts"] count]
+        NSArray *frames = [CCPetsClip framesAtPath:file digest:layers[@"sha256"] count:parts.count
             budget:&remaining filterCount:0];
-        if (result->_idleLayers) result->_parts = layers[@"parts"];
-    } else if ([layers isKindOfClass:NSDictionary.class] && [layers[@"layout"] isEqual:@"cat-v1"]) {
-        NSString *file = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"layers.png"];
-        // 第 5、6 格是叠在脸上的眼睛补片，不是外轮廓。
-        result->_idleLayers = [CCPetsClip framesAtPath:file digest:layers[@"sha256"] count:6
-            budget:&remaining filterCount:result.darkFurEdges ? 4 : 0];
+        if (frames) {
+            result->_parts = parts;
+            if (result.darkFurEdges) {
+                NSMutableArray *filtered = frames.mutableCopy;
+                for (NSUInteger i = 0; i < parts.count; i++)
+                    if (![parts[i][@"motion"] isEqual:@"blink"]) filtered[i] = DarkFurFrame(frames[i]);
+                frames = filtered;
+            }
+            result->_idleLayers = frames;
+        }
     }
     if ([result.motion isEqual:@"layered"]) {
         if (CCPetsValidBreathing(behavior[@"breathing"], result.parts, result.idleLayers.count))
@@ -258,6 +262,9 @@ static id DarkFurFrame(id image) {
             clips[name] = clip;
             if (![@[@"idle", @"sleep", @"wake"] containsObject:name]) [actions addObject:name];
         }
+        // Keep the original clip on disk for older clients, but don't interrupt layered blinking.
+        for (NSDictionary *part in result.parts)
+            if ([part[@"motion"] isEqual:@"blink"]) [actions removeObject:@"blink"];
         result->_clips = clips;
         result->_idleActions = actions;
     }

@@ -27,6 +27,8 @@ CLIPS="$WORK/plan/actions"
 
 ## 状态、权重与冷却
 
+自然眨眼使用[独立眼睛图层](hd-clips.md#眼睛与偶发动作)，不占日常动作名额。旧包的 blink 条带仅在没有眨眼层时参与随机抽取。
+
 idle 是常态，standby 和 resume 是默认闲置 3 分钟后的休眠与恢复，可省略。sleep 和 wake 是旧名。旧版 accent 和 stretch 是同一个槽位，二者只保留一个。想同时做打哈欠和伸懒腰，用 yawn 和 stretch 两个独立文件。
 
 ```json

@@ -226,6 +226,38 @@ static void TestMotion(void) {
     Reject(@"build", source, Join(Work, @"bad"), @"--motion", @"layered", @"--layers", layers);
     Write(Join(layers, @"layers.json"), @[ @{@"motion" : @"static", @"anchor" : @[ @1, @2 ]} ]);
     Reject(@"build", source, Join(Work, @"bad"), @"--layers", layers);
+    for (NSDictionary *bad in @[
+        @{@"motion" : @"blink", @"gaze" : @1},
+        @{@"motion" : @"blink", @"pose" : @"closed", @"gaze" : @YES},
+        @{@"motion" : @"blink", @"pose" : @"invalid"},
+        @{@"motion" : @"twitch", @"degrees" : @0},
+        @{@"motion" : @"twitch", @"degrees" : @15},
+        @{@"motion" : @"swish", @"degrees" : @9}
+    ]) {
+        Write(Join(layers, @"layers.json"), @[ bad ]);
+        Reject(@"build", source, Join(Work, @"bad"), @"--layers", layers);
+    }
+    Write(Join(layers, @"layers.json"), @[
+        @{@"motion" : @"static"}, @{@"motion" : @"blink", @"pose" : @"closed"},
+        @{@"motion" : @"twitch", @"degrees" : @(-4)}
+    ]);
+    Write(Join(layers, @"breathing.json"), @{@"body" : @0, @"chest" : @[ @0.35, @0.62 ]});
+    NSString *changed = Join(Work, @"new-eyes");
+    NSDictionary *result = Run(@"repair", out, changed, @"--layers", layers);
+    assert([result[@"updated"] containsObject:@"layers"]);
+    assert([JSON(Join(changed, @"cc-pet.json"))[@"idleLayers"][@"parts"] count] == 3);
+    assert([Read(Join(changed, @"spritesheet.png")) isEqual:Read(Join(out, @"spritesheet.png"))]);
+    NSString *exported = Join(Work, @"exported");
+    assert([Run(@"inspect", Sample, exported, @"--export-layers")[@"count"] intValue] == 6);
+    Reject(@"inspect", Sample, exported, @"--export-layers");
+    CheckImage(Join(exported, @"4.png"), 384, 416, 1, nil);
+    NSString *roundTrip = Join(Work, @"round-trip");
+    Run(@"repair", Sample, roundTrip, @"--layers", exported);
+    NSDictionary *before = JSON(Join(Sample, @"cc-pet.json")), *after = JSON(Join(roundTrip, @"cc-pet.json"));
+    assert([before[@"idleLayers"][@"parts"] isEqual:after[@"idleLayers"][@"parts"]]);
+    assert([before[@"behavior"] isEqual:after[@"behavior"]] && [before[@"clips"] isEqual:after[@"clips"]]);
+    assert([Read(Join(Sample, @"stretch.png")) isEqual:Read(Join(roundTrip, @"stretch.png"))]);
+    CheckImage(Join(roundTrip, @"preview.gif"), 592, 336, 0, nil);
 }
 
 static void TestClips(void) {

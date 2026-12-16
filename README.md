@@ -515,9 +515,10 @@ Manual installations, pets and workspace files are preserved.
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
 | [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
 
-**Make an enhanced copy.** The bundled skill
-can reuse a single closed-eye pose and a matching open-eye pose to vary blinks
-every 2–5 idle loops. Run the native `cc-pets studio` command directly or let your agent use the skill.
+**Make an enhanced copy.** Studio 1.2.0 supports the same [idle layers](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作) as ByteMochi.
+Add aligned eye patches for natural blinking and optional gaze shifts, or separate parts for occasional twitches and tail swishes.
+Existing full-body blink clips remain random gestures until eye layers are added.
+Run the native `cc-pets studio` command directly or let your agent use the skill.
 Update older installations in AI Studio. The example uses the assets installed with the app.
 
 ```sh
@@ -527,8 +528,11 @@ cc-pets studio inspect "$sheet" "$work/idle.png"
 cc-pets studio plan "$sheet" "$work/plan" --kind creature
 ```
 
-ByteMochi already includes high-resolution artwork, layers and gestures. To upgrade
-another pet, use its directory as the source and check the numbered poses in `idle.png` first.
+ByteMochi already includes high-resolution artwork, layers and gestures. For layered pets, export the parts with
+`cc-pets studio inspect "$sheet" "$work/layers" --export-layers`. After editing, run
+`cc-pets studio repair "$sheet" "$work/package" --layers "$work/layers"` to preserve the other gestures and settings.
+
+For pets without layers, use the pet directory as the source and check the numbered poses in `idle.png` first.
 For a matching blink pair, run `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
 frame followed by the matching open frame. Illustrations can use `--smooth`
 to change scaling. Review `preview.gif` in the new folder (original on the

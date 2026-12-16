@@ -9,10 +9,11 @@ static void PrintHelp(void) {
     puts(L(@"Usage: cc-pets studio <command> [options]").UTF8String);
     puts("  workspace NAME\n"
          "  inspect SOURCE OUTPUT.png [--references]\n"
+         "  inspect SOURCE OUTPUT_DIR --export-layers\n"
          "  plan SOURCE OUTPUT --kind KIND [--actions NAME ...] [--personality STYLE]\n"
          "  build SOURCE OUTPUT [--rows DIR] [--layers DIR] [--clips DIR] [--smooth]\n"
          "  extend SOURCE OUTPUT --clips DIR\n"
-         "  repair SOURCE OUTPUT [--sheet FILE] [--clips DIR]\n"
+         "  repair SOURCE OUTPUT [--sheet FILE] [--clips DIR] [--layers DIR]\n"
          "  install PACKAGE [ORIGINAL_NAME] [--mode add|replace]\n"
          "  plan/build --new NAME OUTPUT [--directions]  (build requires --rows)\n"
          "\nKIND: creature | humanoid | machine | object | abstract\n"
@@ -39,12 +40,12 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
     NSDictionary *allowed = @{
         @"workspace" : @"",
         @"install" : @"mode",
-        @"inspect" : @"references",
+        @"inspect" : @"references export-layers",
         @"plan" : @"kind actions personality new directions",
         @"build" :
             @"rows layers clips smooth dark-fur-edges blink idle-frame kind motion scan track emotes rigid new directions interval-scale personality",
         @"extend" : @"clips",
-        @"repair" : @"clips sheet"
+        @"repair" : @"clips sheet layers"
     };
     if (!allowed[command]) STFail(@"Unknown Studio command: %@", command);
     NSArray *keys = [allowed[command] componentsSeparatedByString:@" "];
@@ -67,7 +68,7 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
         if (!key.length || ![keys containsObject:key] || (negative && !toggle)) STFail(@"Unknown flag: %@", arg);
         if (o[key]) STFail(@"Repeated option: %@", arg);
         if (toggle ||
-            [@[ @"references", @"smooth", @"dark-fur-edges", @"new", @"directions" ] containsObject:key]) {
+            [@[ @"references", @"export-layers", @"smooth", @"dark-fur-edges", @"new", @"directions" ] containsObject:key]) {
             o[key] = @(!negative);
         } else if ([key isEqual:@"actions"]) {
             NSMutableArray *names = [NSMutableArray array];
@@ -92,6 +93,7 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
     if ([command isEqual:@"workspace"] ? n != 1 : [command isEqual:@"install"] ? (n < 1 || n > 2) : n != 2)
         STFail(@"Invalid arguments for %@. See cc-pets studio --help", command);
     if ([command isEqual:@"plan"] && !o[@"kind"]) STFail(@"plan requires --kind");
+    if (o[@"references"] && o[@"export-layers"]) STFail(@"Choose --references or --export-layers");
     if (o[@"kind"] &&
         ![@[ @"creature", @"humanoid", @"machine", @"object", @"abstract" ] containsObject:o[@"kind"]])
         STFail(@"Invalid --kind");
@@ -120,7 +122,7 @@ static NSDictionary *Run(NSString *command, NSArray *p, NSDictionary *o) {
                 hasPrefix:[source.stringByResolvingSymlinksInPath stringByAppendingString:@"/"]])
             STFail(@"Choose an output outside the source directories");
     }
-    if ([command isEqual:@"inspect"]) {
+    if ([command isEqual:@"inspect"] && !o[@"export-layers"]) {
         STSheet *sheet = [STSheet read:input];
         STDirectory(output.stringByDeletingLastPathComponent);
         STWrite(STContact(sheet, [o[@"references"] boolValue]).png, output);
@@ -144,7 +146,10 @@ static NSDictionary *Run(NSString *command, NSArray *p, NSDictionary *o) {
         STFail(@"%@", err.localizedDescription);
     @try {
         NSDictionary *result;
-        if ([command isEqual:@"plan"]) {
+        if (o[@"export-layers"]) {
+            NSUInteger count = STExportLayers(input, tmp);
+            result = @{@"directory" : output, @"count" : @(count)};
+        } else if ([command isEqual:@"plan"]) {
             STSheet *sheet = o[@"new"] ? nil : [STSheet read:input];
             result = STPlan(tmp, input, sheet, sheet ? sheet.rows : o[@"directions"] ? 11 : 9, o);
         } else {
@@ -173,7 +178,7 @@ int CCPetsStudioMain(NSArray<NSString *> *arguments) {
         return 0;
     }
     if ([arguments.firstObject isEqual:@"--version"]) {
-        puts("cc-pets studio 1.1.0");
+        puts("cc-pets studio 1.2.0");
         return 0;
     }
     @try {

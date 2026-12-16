@@ -285,8 +285,8 @@ CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
 | [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
 
-**制作宠物增强副本**。随项目提供的 Skill
-可检查已有精灵图，复用一对闭眼和睁眼帧，让宠物每隔 2 到 5 轮待机循环随机眨眼。
+**制作宠物增强副本**。Studio 1.2.0 支持与 ByteMochi 相同的[分层待机](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作)，包括自然眨眼、眼神微动、部件偶发抖动和尾巴摆动。
+这些效果需要对应图层。旧版整身眨眼动作仍按日常动作播放。
 可以让 AI 按 Skill 指引制作，也可以直接使用原生 `cc-pets studio`，无需额外运行环境。
 在「AI 制作」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
 
@@ -297,7 +297,9 @@ cc-pets studio inspect "$sheet" "$work/idle.png"
 cc-pets studio plan "$sheet" "$work/plan" --kind creature
 ```
 
-内置 ByteMochi 已包含高清精灵图、分层待机和独立动作。升级其他宠物时，将 `sheet` 换成对应的目录，
+内置 ByteMochi 已包含高清精灵图、分层待机和独立动作。已有分层的宠物可用 `cc-pets studio inspect "$sheet" "$work/layers" --export-layers` 导出图层，编辑后用 `cc-pets studio repair "$sheet" "$work/package" --layers "$work/layers"` 保留其他动作与配置。
+
+升级未分层的宠物时，将 `sheet` 换成对应的目录，
 根据 `idle.png` 选帧。用 `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`
 打包时，先填闭眼编号，再填姿势最接近的睁眼编号。
 插画可以使用 `--smooth` 改善缩放观感，它不会增加原画细节。查看 `preview.gif`（左原版、右增强）

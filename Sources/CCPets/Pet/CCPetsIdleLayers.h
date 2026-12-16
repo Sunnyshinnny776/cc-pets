@@ -3,6 +3,7 @@
 // 同坐标系的透明图层，随父图层暂停，不单独注册时钟。
 @interface CCPetsIdleLayers : NSObject
 @property(nonatomic, readonly) CALayer *root;
+@property(nonatomic, readonly) BOOL needsGazeDirection;
 - (instancetype)initWithFrames:(NSArray *)frames parts:(NSArray<NSDictionary *> *)parts;
 - (void)configureBreathing:(NSDictionary *)spec;
 - (void)applyBreath:(CAKeyframeAnimation *)curve;

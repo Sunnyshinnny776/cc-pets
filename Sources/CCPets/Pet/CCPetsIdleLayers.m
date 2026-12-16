@@ -12,39 +12,41 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
     NSArray<NSDictionary *> *_parts;
     NSDictionary *_breathing;
     CALayer *_body;
-    CALayer *_tail, *_earLeft, *_earRight, *_eyeLeft, *_eyeRight;
-    NSInteger _blinkTicks, _earTicks, _lookTicks;
+    NSArray<CALayer *> *_eyes, *_gaze;
+    NSArray<NSNumber *> *_twitchParts;
+    NSInteger _blinkTicks, _twitchTicks, _lookTicks;
     BOOL _reduce, _lowPower;
 }
 - (instancetype)initWithFrames:(NSArray *)frames parts:(NSArray<NSDictionary *> *)parts {
-    if (!frames.count || frames.count != (parts ? parts.count : 6)) return nil;
+    if (!frames.count || frames.count != parts.count) return nil;
     if ((self = [super init])) {
         _parts = parts;
         _root = [CALayer layer];
         _root.hidden = YES;
-        // 原画上用于旋转的尾根和耳根。图层坐标原点在左下。
-        CGPoint anchors[] = {{.66,.17}, {.34,.70}, {.66,.70}, {.5,.5}, {.39,.57}, {.61,.57}};
+        NSMutableArray *eyes = [NSMutableArray array], *gaze = [NSMutableArray array];
+        NSMutableArray *twitch = [NSMutableArray array];
         for (NSUInteger i = 0; i < frames.count; i++) {
             CALayer *part = [CALayer layer];
             part.contents = frames[i];
-            if (parts) {
-                // 素材坐标从左上角起算，CALayer 使用左下角。
-                NSArray *anchor = parts[i][@"anchor"];
-                part.anchorPoint = CGPointMake([anchor[0] doubleValue], 1 - [anchor[1] doubleValue]);
-            } else {
-                part.anchorPoint = anchors[i];
+            NSDictionary *spec = parts[i];
+            // 素材坐标从左上角起算，CALayer 使用左下角。
+            NSArray *anchor = spec[@"anchor"];
+            part.anchorPoint = CGPointMake([anchor[0] doubleValue], 1 - [anchor[1] doubleValue]);
+            if ([spec[@"motion"] isEqual:@"blink"]) {
+                if ([spec[@"pose"] isEqual:@"closed"]) part.opacity = 0;
+                [eyes addObject:part];
+                if ([spec[@"gaze"] boolValue]) [gaze addObject:part];
+            } else if ([spec[@"motion"] isEqual:@"twitch"]) {
+                [twitch addObject:@(i)];
             }
             part.minificationFilter = kCAFilterTrilinear;
             [_root addSublayer:part];
         }
-        if (parts) return self;
-        _tail = _root.sublayers[0];
-        _earLeft = _root.sublayers[1];
-        _earRight = _root.sublayers[2];
-        _eyeLeft = _root.sublayers[4];
-        _eyeRight = _root.sublayers[5];
+        _eyes = eyes;
+        _gaze = gaze;
+        _twitchParts = twitch;
         _blinkTicks = 7;
-        _earTicks = 12;
+        _twitchTicks = 12;
         _lookTicks = 3;
     }
     return self;
@@ -61,8 +63,15 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
 - (void)applyBreath:(CAKeyframeAnimation *)curve {
     if (!_body || _root.hidden || _reduce) return;
     [_body addAnimation:curve forKey:@"breath"];
+    // Eye patches are pinned to the face even when the author omitted a follower.
+    for (CALayer *eye in _eyes) {
+        CAKeyframeAnimation *follow = [curve copy];
+        follow.keyPath = @"position.y";
+        [eye addAnimation:follow forKey:@"breath"];
+    }
     for (NSDictionary *entry in _breathing[@"followers"]) {
         CALayer *part = _root.sublayers[[entry[@"layer"] unsignedIntegerValue]];
+        if ([_eyes containsObject:part]) continue;
         CAKeyframeAnimation *follow = [curve copy];
         follow.keyPath = @"position.y";
         follow.beginTime += [entry[@"delayMs"] doubleValue] / 1000;
@@ -93,7 +102,19 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
     for (NSUInteger i = 0; i < _parts.count; i++) {
         NSDictionary *spec = _parts[i];
         NSString *motion = spec[@"motion"];
-        if ([motion isEqual:@"static"]) continue;
+        if ([@[@"static", @"blink", @"twitch"] containsObject:motion]) continue;
+        if ([motion isEqual:@"swish"]) {
+            double scale = [spec[@"degrees"] doubleValue] * M_PI / 180;
+            double period = [spec[@"periodMs"] doubleValue] / 1000;
+            CAKeyframeAnimation *wave = Motion(@"transform.rotation.z",
+                @[@0, @(0.53*scale), @(0.35*scale), @(-0.82*scale), @(-0.47*scale),
+                  @(0.18*scale), @(0.15*scale), @(-scale), @(0.35*scale), @0],
+                period * (_lowPower ? 1.5 : 1.0) * (1 + arc4random_uniform(30)/100.0));
+            wave.keyTimes = @[@0,@0.08,@0.12,@0.26,@0.32,@0.45,@0.59,@0.74,@0.9,@1];
+            wave.repeatCount = HUGE_VALF;
+            [_root.sublayers[i] addAnimation:wave forKey:@"sway"];
+            continue;
+        }
         BOOL pulse = [motion isEqual:@"pulse"];
         BOOL spin = [motion isEqual:@"spin"];
         CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:
@@ -118,35 +139,33 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
     [CATransaction setDisableActions:YES];
     _root.hidden = !visible;
     for (CALayer *part in _root.sublayers) [part removeAllAnimations];
-    if (visible && !reduce && _parts) {
-        [self animateParts];
-    } else if (visible && !reduce) {
-        CAKeyframeAnimation *tail = Motion(@"transform.rotation.z",
-            @[@0, @0.09, @0.06, @(-0.14), @(-0.08), @0.03, @0.025, @(-0.17), @0.06, @0],
-            (lowPower ? 10.0 : 6.8) + arc4random_uniform(21)/10.0);
-        tail.keyTimes = @[@0,@0.08,@0.12,@0.26,@0.32,@0.45,@0.59,@0.74,@0.9,@1];
-        tail.repeatCount = HUGE_VALF;
-        [_tail addAnimation:tail forKey:@"sway"];
-    }
+    if (visible && !reduce) [self animateParts];
     [CATransaction commit];
 }
+- (BOOL)needsGazeDirection {
+    return _gaze.count && _lookTicks <= 1 && !_root.hidden && !_reduce;
+}
 - (void)tickLookingToward:(CGPoint)direction {
-    if (_parts || _root.hidden || _reduce) return;
-    if (--_blinkTicks <= 0) {
-        // 眼睛短暂隐去，露出底图上画好的闭眼线。
-        CAKeyframeAnimation *blink = Motion(@"opacity", @[@1,@0,@0,@0,@1], 0.19);
-        blink.calculationMode = kCAAnimationLinear;
-        if (arc4random_uniform(7) == 0) blink.repeatCount = 2;
-        [_eyeLeft addAnimation:blink forKey:@"blink"];
-        [_eyeRight addAnimation:blink forKey:@"blink"];
-        _blinkTicks = 12 + arc4random_uniform(19);
+    if (_root.hidden || _reduce) return;
+    if (_eyes.count && --_blinkTicks <= 0) {
+        // Both eyes and any complementary eyelid patches share a single decision.
+        BOOL twice = arc4random_uniform(7) == 0;
+        for (CALayer *eye in _eyes) {
+            NSArray *values = eye.opacity ? @[@1,@0,@0,@0,@1] : @[@0,@1,@1,@1,@0];
+            CAKeyframeAnimation *blink = Motion(@"opacity", values, 0.19);
+            blink.calculationMode = kCAAnimationLinear;
+            if (twice) blink.repeatCount = 2;
+            [eye addAnimation:blink forKey:@"blink"];
+        }
+        _blinkTicks = 14 + arc4random_uniform(18);
     }
-    if (--_earTicks <= 0) {
-        BOOL left = arc4random_uniform(2) == 0;
-        // 耳根藏在头后，先向外轻收，再慢慢舒展，左右耳偶尔错开响应。
-        CGFloat turn = (left ? 1 : -1) * (0.045 + arc4random_uniform(51)/1000.0);
+    if (_twitchParts.count && --_twitchTicks <= 0) {
+        NSUInteger pick = arc4random_uniform((uint32_t)_twitchParts.count);
+        NSUInteger index = _twitchParts[pick].unsignedIntegerValue;
+        CGFloat turn = [_parts[index][@"degrees"] doubleValue] * M_PI / 180 *
+            (0.5 + arc4random_uniform(51)/100.0);
         double duration = 0.44 + arc4random_uniform(320)/1000.0;
-        CALayer *ear = left ? _earLeft : _earRight;
+        CALayer *part = _root.sublayers[index];
         CAKeyframeAnimation *tilt = Motion(@"transform.rotation.z", @[@0,@(turn),@(turn*0.6),@0], duration);
         tilt.keyTimes = @[@0,@0.22,@0.49,@1];
         CAKeyframeAnimation *fold = Motion(@"transform.scale.y", @[@1,@(1-turn*turn*5),@1], duration);
@@ -154,20 +173,22 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
         CAAnimationGroup *group = [CAAnimationGroup animation];
         group.animations = @[tilt,fold];
         group.duration = duration;
-        [ear addAnimation:group forKey:@"twitch"];
-        if (arc4random_uniform(4) == 0) {
-            CALayer *other = left ? _earRight : _earLeft;
-            CAKeyframeAnimation *echo = Motion(@"transform.rotation.z", @[@0,@(-turn*0.4),@0], duration*0.85);
+        [part addAnimation:group forKey:@"twitch"];
+        if (_twitchParts.count == 2 && arc4random_uniform(4) == 0) {
+            NSUInteger second = _twitchParts[1-pick].unsignedIntegerValue;
+            CALayer *other = _root.sublayers[second];
+            CGFloat response = [_parts[second][@"degrees"] doubleValue] * M_PI / 180 * 0.32;
+            CAKeyframeAnimation *echo = Motion(@"transform.rotation.z", @[@0,@(response),@0], duration*0.85);
             echo.beginTime = [other convertTime:CACurrentMediaTime() fromLayer:nil] + 0.14;
             [other addAnimation:echo forKey:@"echo"];
         }
-        _earTicks = 22 + arc4random_uniform(38);
+        _twitchTicks = 22 + arc4random_uniform(38);
     }
-    if (--_lookTicks <= 0) {
+    if (_gaze.count && --_lookTicks <= 0) {
         double magnitude = MAX(1, hypot(direction.x, direction.y));
         double x = _root.bounds.size.width * 0.012 * direction.x / magnitude;
         double y = _root.bounds.size.height * 0.007 * direction.y / magnitude;
-        for (CALayer *eye in @[_eyeLeft, _eyeRight]) {
+        for (CALayer *eye in _gaze) {
             [eye addAnimation:Motion(@"transform.translation.x", @[@0,@(x),@(x),@(x),@0], 1.3) forKey:@"gazeX"];
             [eye addAnimation:Motion(@"transform.translation.y", @[@0,@(y),@(y),@(y),@0], 1.3) forKey:@"gazeY"];
         }

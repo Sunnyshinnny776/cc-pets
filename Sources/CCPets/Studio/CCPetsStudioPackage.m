@@ -30,6 +30,27 @@ static NSDictionary *Behavior(NSDictionary *o, NSUInteger rows) {
     return behavior;
 }
 
+// Export into the same format accepted by build/repair, keeping the original registration.
+NSUInteger STExportLayers(NSString *source, NSString *output) {
+    NSDictionary *files = STRuntimeFiles(source);
+    NSDictionary *config = [NSJSONSerialization JSONObjectWithData:files[@"cc-pet.json"] options:0 error:NULL];
+    NSDictionary *layers = config[@"idleLayers"];
+    STRequire([layers isKindOfClass:NSDictionary.class], @"Source has no layered idle");
+    NSArray *parts = CCPetsLayerParts(layers);
+    STRequire(parts.count > 0, @"Invalid source layers");
+    STImage *strip = [STImage decode:files[@"layers.png"] pngOnly:YES pixelLimit:STPixelBudget];
+    NSArray<STImage *> *frames = STSplitStrip(strip, parts.count, @"layers.png");
+    for (NSUInteger i = 0; i < frames.count; i++)
+        STWrite(frames[i].png, STPath(output, [NSString stringWithFormat:@"%lu.png", (unsigned long)i]));
+    STWrite(STJSON(parts), STPath(output, @"layers.json"));
+    if ([config[@"behavior"][@"motion"] isEqual:@"layered"]) {
+        NSDictionary *spec = config[@"behavior"][@"breathing"];
+        STRequire(CCPetsValidBreathing(spec, parts, parts.count), @"Invalid source breathing");
+        STWrite(STJSON(spec), STPath(output, @"breathing.json"));
+    }
+    return parts.count;
+}
+
 static NSArray *LoadLayers(NSString *dir, NSMutableDictionary *config, NSMutableDictionary *files,
                            NSUInteger *budget) {
     NSString *manifest = STPath(dir, @"layers.json");
@@ -41,15 +62,16 @@ static NSArray *LoadLayers(NSString *dir, NSMutableDictionary *config, NSMutable
         STRequire([spec isKindOfClass:NSDictionary.class], @"Invalid layer spec");
         NSMutableArray *keys = [@[ @"motion", @"anchor" ] mutableCopy];
         NSString *motion = spec[@"motion"];
-        if (![motion isEqual:@"static"]) [keys addObject:@"periodMs"];
+        if ([@[ @"spin", @"sway", @"pulse", @"swish" ] containsObject:motion]) [keys addObject:@"periodMs"];
+        if ([motion isEqual:@"blink"]) [keys addObjectsFromArray:@[ @"pose", @"gaze" ]];
         if ([motion isEqual:@"pulse"]) [keys addObject:@"minOpacity"];
-        if ([motion isEqual:@"sway"]) [keys addObject:@"degrees"];
+        if ([@[ @"sway", @"swish", @"twitch" ] containsObject:motion]) [keys addObject:@"degrees"];
         CheckKeys(spec, keys, @"layer");
         NSMutableDictionary *part = spec.mutableCopy;
         if (!part[@"anchor"]) part[@"anchor"] = @[ @0.5, @0.5 ];
         [parts addObject:part];
     }
-    STRequire(CCPetsValidParts(parts), @"Invalid layer motion, anchor, periodMs, degrees or minOpacity");
+    STRequire(CCPetsValidParts(parts), @"Invalid layer motion, anchor, periodMs, degrees, minOpacity, pose or gaze");
     for (NSUInteger i = 0; i < parts.count; i++)
         @autoreleasepool {
             NSString *file = [NSString stringWithFormat:@"%lu.png", (unsigned long)i];
@@ -74,8 +96,12 @@ static NSArray *LoadLayers(NSString *dir, NSMutableDictionary *config, NSMutable
         CheckKeys(spec, @[ @"body", @"chest", @"followers" ], @"breathing");
         STRequire(CCPetsValidBreathing(spec, parts, parts.count),
                   @"Invalid breathing body, chest band or followers");
-        for (NSDictionary *entry in spec[@"followers"])
+        for (NSDictionary *entry in spec[@"followers"]) {
             CheckKeys(entry, @[ @"layer", @"gain", @"delayMs" ], @"follower");
+            if ([parts[[entry[@"layer"] unsignedIntegerValue]][@"motion"] isEqual:@"blink"])
+                STRequire([entry[@"gain"] doubleValue] == 1 && ![entry[@"delayMs"] integerValue],
+                          @"Blink layers follow the face automatically. Omit their follower or use gain 1 and delayMs 0");
+        }
         config[@"behavior"][@"breathing"] = spec;
     }
     return STLayerPreview(frames, parts, [config[@"sampling"] isEqual:@"smooth"]);
@@ -145,7 +171,8 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
     NSUInteger rows = fresh ? (o[@"directions"] ? 11 : 9) : original.rows;
     STSheet *sheet = original;
     if (o[@"rows"]) sheet = [STSheet assemble:o[@"rows"] rows:rows];
-    if (revision && !o[@"clips"] && !o[@"sheet"]) STFail(@"Supply --clips or --sheet");
+    if (revision && !o[@"clips"] && !o[@"sheet"] && !o[@"layers"])
+        STFail(@"Supply --clips, --sheet or --layers");
     if (o[@"sheet"]) {
         sheet = [STSheet read:o[@"sheet"]];
         STRequire(rows == sheet.rows && sheet.width == original.width && sheet.height == original.height,
@@ -186,7 +213,14 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
     NSString *filename = [@"spritesheet." stringByAppendingString:sheet.ext];
     manifest[@"spritesheetPath"] = filename;
     NSArray *poses = nil, *times = nil;
+    BOOL replacingLayers = revision && config[@"idleLayers"] != nil;
     if (o[@"layers"]) {
+        if (revision) {
+            // Layer indices can change. Never apply the old chest band to a different body.
+            NSMutableDictionary *behavior = [config[@"behavior"] mutableCopy] ?: [NSMutableDictionary dictionary];
+            if (STExists(STPath(o[@"layers"], @"breathing.json"))) behavior[@"motion"] = @"layered";
+            config[@"behavior"] = behavior;
+        }
         NSUInteger budget = STPixelBudget;
         poses = LoadLayers(o[@"layers"], config, files, &budget);
         NSMutableArray *clock = [NSMutableArray array];
@@ -205,9 +239,10 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
                       CCPetsIntegerInRange(blink[@"closed"], 0, 5),
                   @"Invalid blink");
     if (fixed) STRequire(CCPetsIntegerInRange(fixed, 0, 5), @"Invalid idleFrame");
-    if (!revision || clips[@"idle"]) {
-        int modes =
-            (fixed != nil) + (blink != nil) + (config[@"idleLayers"] != nil) + (config[@"clips"][@"idle"] != nil);
+    if (!revision || clips[@"idle"] || o[@"layers"]) {
+        // Legacy cat packs have a fallback blink for the base sheet as well as a layered idle.
+        int modes = (fixed != nil) + (blink != nil && !replacingLayers) +
+                    (config[@"idleLayers"] != nil) + (config[@"clips"][@"idle"] != nil);
         if (modes > 1)
             STFail(@"Choose only one idle source. Omit --blink, --idle-frame, --layers or the idle clip");
     }
@@ -226,9 +261,11 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
     }
     if (revision) {
         NSDictionary *review = STReadJSON(STPath(out, @"idle-review.json"), NSDictionary.class);
+        NSMutableArray *updated = clips.allKeys.mutableCopy;
+        if (o[@"layers"]) [updated addObject:@"layers"];
         return @{
             @"package" : out,
-            @"updated" : [clips.allKeys sortedArrayUsingSelector:@selector(compare:)],
+            @"updated" : [updated sortedArrayUsingSelector:@selector(compare:)],
             @"warnings" : review[@"warnings"]
         };
     }

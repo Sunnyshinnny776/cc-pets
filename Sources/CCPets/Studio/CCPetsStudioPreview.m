@@ -139,9 +139,26 @@ NSArray<STImage *> *STLayerPreview(NSArray<STImage *> *images, NSArray *parts, B
                     NSDictionary *part = parts[i];
                     NSString *motion = part[@"motion"];
                     CGContextSaveGState(ctx);
-                    if (![motion isEqual:@"static"]) {
+                    // Show a deterministic sample of the player's intermittent events.
+                    if ([motion isEqual:@"blink"]) {
+                        BOOL closed = time == 1000 || time == 3000 || time == 3200;
+                        if (closed != [part[@"pose"] isEqual:@"closed"]) CGContextSetAlpha(ctx, 0);
+                        if ([part[@"gaze"] boolValue] && time >= 1400 && time <= 2600) {
+                            double amount = sin(M_PI * (time - 1400) / 1200);
+                            CGContextTranslateCTM(ctx, 288 * 0.012 * amount, 312 * 0.007 * amount);
+                        }
+                    } else if ([motion isEqual:@"twitch"]) {
+                        double start = 1600 + (i % 2) * 200;
+                        double phase = MIN(1, MAX(0, (time - start) / 600));
+                        double x = 288 * [part[@"anchor"][0] doubleValue];
+                        double y = 312 * (1 - [part[@"anchor"][1] doubleValue]);
+                        CGContextTranslateCTM(ctx, x, y);
+                        CGContextRotateCTM(ctx, sin(phase * M_PI) * [part[@"degrees"] doubleValue] * M_PI / 180);
+                        CGContextTranslateCTM(ctx, -x, -y);
+                    } else if (![motion isEqual:@"static"]) {
                         NSUInteger period = [part[@"periodMs"] unsignedIntegerValue];
                         double phase = (double)(time % period) / period, wave = (1 - cos(2 * M_PI * phase)) / 2;
+                        if ([motion isEqual:@"swish"]) wave = sin(4 * M_PI * phase);
                         if ([motion isEqual:@"pulse"]) {
                             CGContextSetAlpha(ctx, 1 - wave * (1 - [part[@"minOpacity"] doubleValue]));
                         } else {

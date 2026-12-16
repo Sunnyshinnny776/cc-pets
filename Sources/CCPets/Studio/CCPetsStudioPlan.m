@@ -153,6 +153,9 @@ NSDictionary *STPlan(NSString *out, NSString *name, STSheet *sheet, NSUInteger r
     if (STOrganic(kind))
         plan[@"breathingGuide"] =
             @"If a stationary body layer is available, mark the chest band between shoulders and waist, with separate accessories. Keep feet and face out of that band. Otherwise retain subtle breathing.";
+    if (STOrganic(kind))
+        plan[@"eyeGuide"] =
+            @"For visible eyes, separate aligned open eyes over a closed-eye face (blink, pose open), or paint a closed-eye patch over the open face (blink, pose closed). Use gaze only on open patches with safe margins. Use twitch on independent hinged parts and swish on a flexible tail if present. Omit unsupported features.";
     if (timings.count) {
         STDirectory(STPath(out, @"actions"));
         STWrite(STJSON(timings), STPath(out, @"actions/clips.json"));
