@@ -110,6 +110,27 @@ if (( ${#SPRITES[@]} > 0 )); then
   cp "${SPRITES[@]}" "${BUILD_DIR}/"
   cp "${SPRITES[@]}" "${APP_RESOURCES_DIR}/"
 fi
+# 每只增强宠物保留独立目录，避免把动作条带和图层当成单独的宠物。
+# 清理上一轮构建产物，切换到空素材目录时也不能残留旧包。
+for dest in "$BUILD_DIR" "$APP_RESOURCES_DIR"; do
+  rm -rf -- "$dest/BundledPets"
+  for manifest in "$RESOURCE_DIR"/*/pet.json(N.); do
+    pet_dir="${manifest:h}"
+    target="$dest/BundledPets/${pet_dir:t}"
+    mkdir -p "$target"
+    cp "$manifest" "$pet_dir"/cc-pet.json(N.) "$pet_dir"/*.(webp|png)(N.) "$target/"
+  done
+done
+# Studio 只随应用分发。安装到各客户端的操作由 AI 制作页显式触发。
+studio_src="$PROJECT_DIR/skills/cc-pets-studio"
+for dest in "$BUILD_DIR" "$APP_RESOURCES_DIR"; do
+  studio="$dest/Skills/cc-pets-studio"
+  rm -rf -- "$studio"
+  for rel in VERSION SKILL.md agents/openai.yaml scripts/studio.py references/{hd-clips,gestures}.md; do
+    mkdir -p "$studio/${rel:h}"
+    cp "$studio_src/$rel" "$studio/$rel"
+  done
+done
 # Agent 图标放独立目录，避免被当作宠物精灵图扫描；同时支持裸二进制与 App。
 mkdir -p "${BUILD_DIR}/AgentIcons" "${APP_RESOURCES_DIR}/AgentIcons"
 cp "${PROJECT_DIR}"/Resources/AgentIcons/* "${BUILD_DIR}/AgentIcons/"

@@ -9,6 +9,8 @@ static const NSTimeInterval PetMicroIntervalMax = 25.0;
 static const NSTimeInterval PetBoredomRestless = 120.0;
 static const NSTimeInterval PetBoredomTired = 600.0;
 static const NSTimeInterval PetBoredomDrowsy = 1800.0;
+// 有睡眠动画的宠物单独计时，不改变普通素材的微动频率。
+static const NSTimeInterval PetSleepDelay = 3 * 60.0;
 // 十六向朝向定格保持多久（秒）。这是素材本来就设计成静止的格子，定格不违和。
 static const NSTimeInterval PetGlanceHoldMin = 0.7;
 static const NSTimeInterval PetGlanceHoldMax = 1.6;
@@ -29,6 +31,8 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
 
 @implementation PetView (MicroBehavior)
 - (void)noteActivity {
+    self.pendingAction = nil;
+    if ([self.activeClip isEqual:@"sleep"] && ![self playClip:@"wake"]) [self stopClip];
     self.lastActivityTime = CFAbsoluteTimeGetCurrent();
     [self scheduleNextMicroBehavior];
     [self persistLastActivityThrottled];
@@ -59,22 +63,13 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
 - (void)bumpExertion {
     self.exertion = MIN(1.0, [self currentExertion] + PetExertionPerEvent);
     self.exertionUpdatedAt = CFAbsoluteTimeGetCurrent();
-    [self updateBreathingIfExertionChanged];
 }
-// 分档而不是连续调：改呼吸快慢要重加 CA 动画，相位会跳一下（最多 1.5px）。
-// 分成三档之后一次任务里只会重加两三次，跳动察觉不到；连续调就是每拍都跳。
+// 下一次吸气时再采样，任务事件不截断正在进行的呼吸。
 - (NSInteger)exertionLevel {
     double exertion = [self currentExertion];
     if (exertion < 0.2) return 0;
     if (exertion < 0.6) return 1;
     return 2;
-}
-- (void)updateBreathingIfExertionChanged {
-    NSInteger level = [self exertionLevel];
-    if (level == self.breathLevel) return;
-    self.breathLevel = level;
-    [self.spriteLayer removeAnimationForKey:@"breath"];
-    [self updateBreathingAnimation];
 }
 // 无聊曲线：闲久了先躁动（微动变频繁）、再倦、最后几乎不动。
 // 这条曲线是非单调的，本身就是叙事——"闲得发慌"和"待久了发蔫"是两种不同的状态。
@@ -90,6 +85,10 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
     if (!(scale > 0)) return 1.0;
     return MIN(scale, 10.0);
 }
+- (BOOL)readyForSleep {
+    return self.lastActivityTime > 0 &&
+        CFAbsoluteTimeGetCurrent() - self.lastActivityTime >= PetSleepDelay * [self boredomScale];
+}
 - (double)microIntervalScale {
     NSTimeInterval idle = (CFAbsoluteTimeGetCurrent() - self.lastActivityTime) / [self boredomScale];
     if (idle < PetBoredomRestless) return 1.0;
@@ -98,14 +97,15 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
     return 6.0;                                   // 打盹
 }
 - (void)scheduleNextMicroBehavior {
-    double scale = [self microIntervalScale];
+    double scale = [self microIntervalScale] * (self.enhancement ? self.enhancement.intervalScale : 1.0);
     double span = PetMicroIntervalMax - PetMicroIntervalMin;
     double seconds = (PetMicroIntervalMin + span * (arc4random_uniform(1000) / 1000.0)) * scale;
     self.microCountdown = (NSInteger)llround(seconds / PetFrameInterval);
 }
 // 待机之外一律不做：agent 在干活、正在拖、正在播一次性动作、十六向跟随中都不打断。
 - (BOOL)canStartMicroBehavior {
-    return !self.microActive && !self.agentActive && !self.oneShot && !self.draggingPet &&
+    return (self.microBehaviorTable.count || self.enhancement.idleActions.count) &&
+        !self.microActive && !self.agentActive && !self.oneShot && !self.draggingPet &&
         !self.animationSuspended && self.lookDirection < 0 && self.window != nil &&
         [self isIdleRow:self.rowIndex];
 }
@@ -180,15 +180,18 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
 // 能力集在换素材时算一次。未知行数（比如第三方给了 10 行）自动落到无朝向档，
 // 是安全的降级方向。
 - (void)rebuildCapabilities {
-    self.hasLookRows = self.spriteRowCount >= 11;
+    self.nextActionTimes = [NSMutableDictionary dictionary];
+    self.hasLookRows = self.spriteRowCount >= 11 && !self.enhancement.disableTracking;
     NSMutableArray<NSDictionary *> *table = [NSMutableArray array];
     // 两档的行为密度要接近，只让表现形式不同。11 行档不该因为花样多就动得更频繁——
     // 用户切素材时该读作"这只性格不一样"，而不是"这只功能残缺"。
     if (self.hasLookRows) {
         [table addObject:@{@"kind": @(PetMicroBehaviorGlance), @"weight": @6}];
     }
-    [table addObject:@{@"kind": @(PetMicroBehaviorScan), @"weight": @4}];
+    if (!self.enhancement.disableScan)
+        [table addObject:@{@"kind": @(PetMicroBehaviorScan), @"weight": @4}];
     self.microBehaviorTable = table;
+    [self scheduleNextMicroBehavior];
 }
 - (void)startScanMicroBehavior {
     self.frameRows = nil;
@@ -201,7 +204,58 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
     self.fadeNextContents = YES;
     self.needsDisplay = YES;
 }
+- (BOOL)startIdleAction {
+    if (self.pendingAction) return NO;
+    CFTimeInterval now = [self.spriteLayer convertTime:CACurrentMediaTime() fromLayer:nil];
+    NSUInteger total = 0;
+    for (NSString *name in self.enhancement.idleActions) {
+        if (self.nextActionTimes[name].doubleValue <= now) total += self.enhancement.clips[name].weight;
+    }
+    if (!total) return NO;
+    NSUInteger roll = arc4random_uniform((uint32_t)total);
+    for (NSString *name in self.enhancement.idleActions) {
+        if (self.nextActionTimes[name].doubleValue > now) continue;
+        CCPetsClip *clip = self.enhancement.clips[name];
+        if (roll < clip.weight) {
+            // 随机动作没有即时交互时限。解码、去白边放到后台，主线程只接管仍有效的结果。
+            NSObject *request = [NSObject new];
+            self.pendingAction = request;
+            __weak PetView *weakView = self;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                @autoreleasepool {
+                    NSArray *frames = [clip decodeFrames];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        PetView *view = weakView;
+                        if (view.pendingAction != request) return;
+                        view.pendingAction = nil;
+                        if (view.animationSuspended || view.lookDirection >= 0 || view.microActive ||
+                            (view.activeClip && ![view.activeClip isEqual:@"idle"])) return;
+                        if ([view playClip:name frames:frames]) {
+                            view.nextActionTimes[name] = @(view.clipEnd + clip.cooldown);
+                        }
+                    });
+                }
+            });
+            return YES;
+        }
+        roll -= clip.weight;
+    }
+    return NO;
+}
 - (void)startMicroBehavior {
+    NSUInteger count = self.enhancement.idleActions.count;
+    // 有朝向行时维持原来的抽取比例。普通多动作包给张望留出 1/3。
+    NSUInteger slots = self.hasLookRows ? 1 : MIN(count, 2);
+    if (count && (!self.microBehaviorTable.count || arc4random_uniform(3) < slots) &&
+        [self startIdleAction]) {
+        [self scheduleNextMicroBehavior];
+        return;
+    }
+    if (!self.microBehaviorTable.count) {
+        // 全部条带都在冷却时重新排期，不能每帧重试。
+        [self scheduleNextMicroBehavior];
+        return;
+    }
     self.microActive = YES;
     NSInteger total = 0;
     for (NSDictionary *entry in self.microBehaviorTable) total += [entry[@"weight"] integerValue];
@@ -216,6 +270,11 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
         }
         break;
     }
+    if (self.enhancement.disableScan) {
+        self.microActive = NO;
+        [self scheduleNextMicroBehavior];
+        return;
+    }
     [self startScanMicroBehavior];
 }
 // 收尾只回待机，绝不碰 agentActive。
@@ -228,7 +287,7 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
     self.frameHolds = [self uniformHoldsForCount:self.frames.count];
     self.holdTicks = 0;
     self.sequenceIndex = 0;
-    self.frameIndex = 0;
+    [self selectSequenceFrame];
     [self scheduleNextMicroBehavior];
 }
 @end

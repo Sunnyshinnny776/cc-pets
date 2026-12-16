@@ -42,6 +42,9 @@ truth for the version.
 
 ### Pets
 
+- Give ByteMochi a high-resolution sprite sheet, layered breathing and independent gestures. Pets with a sleep animation rest after three minutes of inactivity.
+- Add **AI Studio** to the Pet page. Install, update or remove the optional `cc-pets-studio` skill separately for Codex CLI, Claude Code and Antigravity CLI.
+- Create and upgrade pets, add individual animations and check for jumps in idle loops. Install a separate copy or back up the original before replacing it.
 - Add a **Discover Pets** tab to the Pet page: browse PetDex community pets 25 per page with page jump, search, a kind filter and Hide Installed. Pets are sorted by installs by default, matching the PetDex gallery, and cards show install counts.
 - Click a card for an animated preview with a state switcher. **Use** installs the pet and switches to it in one step; **Install Only** just downloads it. A failed install shows **Retry** on its card.
 - Cards load PetDex's small preview images instead of full sprite sheets. Images and the popularity list are cached under `~/.cc-pets/cache/` and removed by `cc-pets clean`.

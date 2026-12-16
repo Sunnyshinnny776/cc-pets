@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "rows": 9,
+  "sha256": "ac42c840f84369f0c2cfa2fb5de7e473fc22a292462bfc6e0f0c0c3622048de7",
+  "sampling": "smooth",
+  "blink": {
+    "closed": 2,
+    "open": 1
+  },
+  "profile": "byte-mochi-v1",
+  "behavior": {
+    "motion": "layered",
+    "breathing": {
+      "body": 3,
+      "chest": [0.60, 0.83],
+      "followers": [
+        {"layer": 1, "gain": 1, "delayMs": 65},
+        {"layer": 2, "gain": 1, "delayMs": 65},
+        {"layer": 4, "gain": 1, "delayMs": 0},
+        {"layer": 5, "gain": 1, "delayMs": 0}
+      ]
+    }
+  },
+  "idleLayers": {
+    "layout": "cat-v1",
+    "sha256": "a3df9d5fa804b799149f2af0abb31ae1fbbff38d28c335740c1ff2e179fa24dc"
+  },
+  "clips": {
+    "sleep": {
+      "sha256": "6bd5672f3720d4758f83751b7aaa7c06bd770858e050911fb94af2a864ef8a4a",
+      "durationsMs": [
+        4750,
+        320,
+        3400
+      ]
+    },
+    "wake": {
+      "sha256": "33ba87de98a2621b5c799a9ce116ced8323a6765487e763e0b769c2cdd77f2d0",
+      "durationsMs": [
+        150,
+        180,
+        160,
+        380,
+        170,
+        180
+      ]
+    },
+    "stretch": {
+      "sha256": "7dc8c0260a3ea2932471ecb7f1b913d6a004350d60fb428937704b33f349c3c8",
+      "durationsMs": [
+        180,
+        240,
+        740,
+        240,
+        200,
+        180
+      ],
+      "weight": 4,
+      "cooldownSeconds": 26
+    },
+    "yawn": {
+      "sha256": "519cf6691c570a68674be0210e8e9521ce5b0fe7fc5c2a60da2b9ef5d1293c7a",
+      "durationsMs": [
+        180,
+        300,
+        700,
+        280,
+        200,
+        180
+      ],
+      "weight": 4,
+      "cooldownSeconds": 30
+    },
+    "chin-rest": {
+      "sha256": "c1c63107d4e18a857f188dfc147fdd5995a642261257de6b036bf417e4ff4107",
+      "durationsMs": [
+        150,
+        230,
+        850,
+        260,
+        170
+      ],
+      "weight": 3,
+      "cooldownSeconds": 25
+    },
+    "eye-rub": {
+      "sha256": "90dcbe9650326b9809c3c3cb4cc49957c501e881bf8eeee695d8add3c61344e8",
+      "durationsMs": [
+        140,
+        280,
+        480,
+        240,
+        160
+      ],
+      "weight": 2,
+      "cooldownSeconds": 35
+    },
+    "blush": {
+      "sha256": "05592c7b22fe4c84af91a64d0fa4183cc5c8c87be9ec4ed596fddce4ed41d500",
+      "durationsMs": [
+        150,
+        240,
+        210,
+        540,
+        200,
+        170
+      ],
+      "weight": 2,
+      "cooldownSeconds": 35
+    }
+  },
+  "edgeTreatment": "dark-fur"
+}

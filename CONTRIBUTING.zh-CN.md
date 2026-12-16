@@ -99,8 +99,10 @@ GitHub Release API，所以发布后在 GitHub 网页上修改 Release 不会改
 ## 素材规范
 
 - 支持 PNG 或 WebP，背景必须透明。
-- 内置素材按 `8×9` 网格切分。外部 Codex/PetDex 素材支持
+- 内置 ByteMochi 素材包位于 `Sources/CCPets/Resources/ByteMochi/`。
+  精灵图为 `3072×3744`，按 `8×9` 网格切分，每格 `384×416`。外部标准 Codex/PetDex 素材支持
   `spriteVersionNumber` v1（`1536×1872`、`8×9`）和
   v2（`1536×2288`、`8×11`），每格均为 `192×208`。
-- 九行动画帧数依次为 `6/8/8/4/5/8/6/6/6`，未使用单元格必须保持透明。
+- 标准九行动画帧数依次为 `6/8/8/4/5/8/6/6/6`，未使用单元格必须保持透明。
+  ByteMochi 的第 4 行后四格用于庆祝动画。
 - 请在 Pull Request 中说明素材作者、来源和许可证。

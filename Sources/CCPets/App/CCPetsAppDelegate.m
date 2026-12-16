@@ -271,7 +271,7 @@
     self.panel.contentView = root;
     NSInteger spriteRowCount = [selectedOption[@"spriteRowCount"] integerValue] ?: 9;
     self.petView = [[PetView alloc] initWithFrame:NSMakeRect(43, 0, 144, 150)
-        sheet:image rowCount:spriteRowCount];
+        sheet:image rowCount:spriteRowCount spritePath:spritePath];
     self.petView.currentPetID = selected;
     // 台词层要知道现在是哪只宠物，才能去找它的专属词库。启动这一处和 switchPetToID:
     // 那一处是仅有的两个入口——删除宠物后的回落也走 switchPetToID:。

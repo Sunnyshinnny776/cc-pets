@@ -12,6 +12,7 @@
 #import "CCPetsPaths.h"
 #import "CCPetsPetSize.h"
 #import "CCPetsPetCatalog.h"
+#import "CCPetsPetStudio.h"
 #import "CCPetsPhrases.h"
 #import "CCPetsPreferences.h"
 #import "CCPetsProfiles.h"
@@ -612,6 +613,7 @@ static const CGFloat QuotaCardGripHitWidth = 20;
 
 @interface CCPetsPetPage ()
 @property(nonatomic) CCPetsPetCatalog *catalog;
+@property(nonatomic) CCPetsPetStudio *studio;
 @property(nonatomic) NSSegmentedControl *petTabs;
 @property(nonatomic) NSStackView *pickerRows;
 @property(nonatomic) NSMutableDictionary<NSString *, CCPetsTileView *> *petTiles;
@@ -645,7 +647,7 @@ static const NSUInteger PetPickerColumns = 4;
     [super loadView];
     self.form.subtitleLabel.hidden = YES;
     self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
-    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets")]
+    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets"), L(@"AI Studio")]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
     CCPetsApplyAccent(self.petTabs);
     [self displayForm:self.form];
@@ -662,7 +664,7 @@ static const NSUInteger PetPickerColumns = 4;
 
 - (void)displayForm:(CCPetsFormBuilder *)form {
     [self.petTabs removeFromSuperview];
-    self.petTabs.selectedSegment = form == self.form ? 0 : 1;
+    self.petTabs.selectedSegment = form == self.form ? 0 : form == self.catalog.form ? 1 : 2;
     [form setAccessoryViews:@[self.petTabs]];
     for (NSView *previous in self.view.subviews.copy) [previous removeFromSuperview];
     NSView *content = form.view;
@@ -679,6 +681,11 @@ static const NSUInteger PetPickerColumns = 4;
 - (void)changePetTab:(NSSegmentedControl *)tabs {
     if (tabs.selectedSegment == 1) {
         [self showDiscovery];
+    } else if (tabs.selectedSegment == 2) {
+        [self.catalog pausePreviews];
+        if (!self.studio) self.studio = [CCPetsPetStudio new];
+        [self displayForm:self.studio.form];
+        [self.studio refresh];
     } else {
         [self.catalog pausePreviews];
         [self reloadPickerIfChanged];
@@ -720,6 +727,7 @@ static const NSUInteger PetPickerColumns = 4;
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     if (notification.object != self.view.window) return;
+    if (self.petTabs.selectedSegment == 2) [self.studio refresh];
     if (!self.petsWatcher) [self startWatchingPetsDirectory];
     [self reloadPickerIfChanged];
 }

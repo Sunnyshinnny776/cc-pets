@@ -35,6 +35,7 @@
     "release-signing.sha1",
     "bin",
     "scripts",
+    "skills/cc-pets-studio",
     "Resources/Info.plist",
     "Resources/AppIcon.icns",
     "Resources/AgentIcons",

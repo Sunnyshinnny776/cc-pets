@@ -268,6 +268,62 @@ Bedrock、Vertex、Foundry 模式会跳过 VPN 和出口地区检查。无法从
 v2 新增的最后两行用于十六向鼠标跟随；只在桌宠空闲时启用，拖动、悬停互动和
 Agent 状态动画会优先播放。
 
+### AI 制作
+
+打开「主菜单 → 宠物 → AI 制作」，为需要的客户端点击「安装」，再到该客户端新开会话。
+选择创建新宠物、升级已有宠物、补充动作或修复素材，复制提示词并粘贴到会话里。
+可从同一页打开制作工作空间。制作新画面需要生图工具或自备图片。
+
+CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md)，
+默认不会安装到任何 AI 客户端。各客户端独立管理，更新应用也不会改动你安装的 Skill。
+页面支持检查版本、手动更新和卸载。已修改的托管版本会先提示，确认后备份至
+`~/.cc-pets/skill-backups/`。手动安装的同名目录不会被覆盖或删除。卸载 Skill 会保留宠物和工作空间。
+
+| 客户端 | 安装目录 |
+|---|---|
+| [Codex CLI](https://developers.openai.com/codex/skills) | `~/.agents/skills/cc-pets-studio/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
+
+**制作宠物增强副本**。随项目提供的 Skill
+可检查已有精灵图，复用一对闭眼和睁眼帧，让宠物每隔 2 到 5 轮待机循环随机眨眼。
+可以让 AI 读取该文件并按指引制作，或用 Python 3.9+ 和 Pillow 9.1+ 直接运行工具。
+以下示例在仓库根目录运行，需要 Pillow 支持 WebP。
+
+```sh
+tool=skills/cc-pets-studio/scripts/studio.py
+sheet=Sources/CCPets/Resources/ByteMochi
+work="$(python3 "$tool" workspace ByteMochi)"
+python3 "$tool" inspect "$sheet" "$work/idle.png"
+python3 "$tool" plan "$sheet" "$work/plan" --kind creature
+```
+
+内置 ByteMochi 已包含高清精灵图、分层待机和独立动作。升级其他宠物时，将 `sheet` 换成对应的目录，
+根据 `idle.png` 选帧。用 `python3 "$tool" build "$sheet" "$work/package" --blink CLOSED OPEN`
+打包时，先填闭眼编号，再填姿势最接近的睁眼编号。
+插画可以使用 `--smooth` 改善缩放观感，它不会增加原画细节。查看 `preview.gif`（左原版、右增强）
+和 `idle-review.json`，复核头部或脚底跳动明显的帧。工作文件留在
+`~/.cc-pets/workspace/<原名>/<批次>/`。确认后选择一种安装方式。
+
+- **仅新增**。运行 `python3 "$tool" install "$work/package" --mode add`，安装名为原名加 `-HD`，重名时停止。
+- **覆盖原宠物**。仅限已安装的外部宠物。运行 `python3 "$tool" install "$work/package" --mode replace`，
+  把完整旧目录移到本批次的 `backup-*/<原名>/` 后按原名安装。若安装失败，脚本会尝试恢复旧目录。
+
+两种模式都只把运行文件装进 `~/.cc-pets/pets/`。扩展文件 `cc-pet.json` 与原图指纹绑定，
+替换精灵图后需要重新制作。旧版本忽略此文件。
+
+非生物桌宠可以用 `--kind machine`、`--kind object` 或 `--kind abstract`。这些预设会关闭
+额外的呼吸、随机张望、鼠标跟随、连击表情和落地压扁，保留原图自带的动作。
+例如纸箱可用 `--kind object --idle-frame 0` 固定待机，机器人可用 `--kind machine --track`
+启用已有的 v2 方向图。没有休眠素材时不会自动进入休眠。
+
+制作[全套精灵图、独立部件和扩展动作](skills/cc-pets-studio/references/hd-clips.md)时，
+上方的 `plan` 命令会输出角色参考和逐行绘制清单，生成新画面需要另配生图工具或提供原画。
+可选的 `--layers` 支持固定、旋转、摆动和亮暗变化。提供 `--rows` 后，工具会校验并拼装整套动作。
+
+人形角色可用 `--kind humanoid --personality lazy --actions yawn stretch chin-rest`
+规划[独立日常动作](skills/cc-pets-studio/references/gestures.md)。每个动作可以有独立权重和冷却时间。
+
 交互区域存在重叠时，按“口袋、头部、脚部、身体左右侧”的优先级识别。拖动超过
 3 像素后才进入拖动状态，避免普通点击被误判为拖动。
 
@@ -747,8 +803,8 @@ API 用量模式只替换对应
 
 ## 素材与版权
 
-**本项目不自建素材仓库。** 仓库和 npm 包里只有一个内置素材 `ByteMochi.webp`（原创角色
-ByteMochi，随代码按 MIT License 分发）。其余桌宠素材一律**由用户自己从素材源按需下载**
+**本项目不自建素材仓库。** 仓库和 npm 包里只内置原创角色 ByteMochi，随代码按 MIT License 分发。
+其余桌宠素材一律**由用户自己从素材源按需下载**
 到本机 `~/.cc-pets/pets/`，既不进仓库，也不进 npm 发布包。
 
 `cc-pets pet` 兼容 [PetDex](https://petdex.dev) 的公开清单接口：清单读
@@ -757,10 +813,10 @@ CC Pets 只负责把素材取回本机并渲染，不修改、不转存、不再
 和平台所有，使用前请遵守 PetDex 与素材作者的许可和使用条款。桌宠不会直接读取 PetDex CLI
 或 Codex 桌面端的素材目录；Codex 素材可通过应用内导入功能复制到 CC Pets 自有目录。
 
-格式方面，内置素材按 `8×9` 网格解析；外部 Codex/PetDex 素材支持
+内置 ByteMochi 的精灵图为 `3072×3744`，按 `8×9` 网格解析，每格 `384×416`。外部标准 Codex/PetDex 素材支持
 `spriteVersionNumber` v1（`1536×1872`、`8×9`）和
 v2（`1536×2288`、`8×11`），单元格均为 `192×208`，前九行遵循相同的动作协议。
-程序会自动收集 `Sources/CCPets/Resources/` 下的 `.webp` 和 `.png` 作为内置素材——
+构建时会收集 `Sources/CCPets/Resources/` 下含 `pet.json` 的素材目录，也兼容顶层的单张精灵图。
 向仓库提交新的内置素材时，必须是原创作品或带有允许再分发的明确许可证，
 受版权保护的角色不要放进来。
 

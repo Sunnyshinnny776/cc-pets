@@ -29,6 +29,15 @@ trap 'exit 143' TERM
 # artifacts out of the package. Only the two production entry points are signed.
 unset CC_PETS_RESOURCE_DIR
 "$root/scripts/build.sh" --universal "$runtime"
+# Both launch paths need the complete built-in pet, including its layered idle and clips.
+for dest in "$runtime" "$runtime/CC Pets.app/Contents/Resources"; do
+  for rel in VERSION SKILL.md agents/openai.yaml scripts/studio.py references/{hd-clips,gestures}.md; do
+    cmp "$root/skills/cc-pets-studio/$rel" "$dest/Skills/cc-pets-studio/$rel"
+  done
+  for asset in "$root"/Sources/CCPets/Resources/ByteMochi/*.(webp|png|json)(.); do
+    cmp "$asset" "$dest/BundledPets/ByteMochi/${asset:t}"
+  done
+done
 # npm always drops .DS_Store from the tarball. Remove it before signing so neither
 # the app seal nor SHA256SUMS lists a file that customers never receive.
 /usr/bin/find "$runtime" -name .DS_Store -type f -delete

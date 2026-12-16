@@ -158,6 +158,8 @@ fi
 test_phase '构建、资源与发布包'
 EMPTY_RESOURCE_TMP="$(mktemp -d /tmp/cc-pets-empty-resources-test.XXXXXX)"
 CC_PETS_RESOURCE_DIR="${EMPTY_RESOURCE_TMP}" "${PROJECT_DIR}/scripts/build.sh" >/dev/null
+[[ ! -e "${PROJECT_DIR}/.build/release/BundledPets" ]]
+[[ ! -e "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Resources/BundledPets" ]]
 if find "${PROJECT_DIR}/.build/release" \
   "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/MacOS" \
   "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Resources" \
@@ -174,7 +176,11 @@ PACK_LIST="$(cd "${PROJECT_DIR}" && env npm_config_cache="${NPM_CACHE_TMP}" \
 print -r -- "${PACK_LIST}" | node -e '
   const [pkg] = Object.values(JSON.parse(require("fs").readFileSync(0, "utf8")));
   const files = new Set(pkg.files.map(f => f.path));
-  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh"]) {
+  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh",
+                      "skills/cc-pets-studio/SKILL.md", "skills/cc-pets-studio/VERSION",
+                      "skills/cc-pets-studio/agents/openai.yaml", "skills/cc-pets-studio/scripts/studio.py",
+                      "skills/cc-pets-studio/references/hd-clips.md",
+                      "skills/cc-pets-studio/references/gestures.md"]) {
     if (!files.has(path)) throw Error("Missing from npm package: " + path);
   }
   if (files.has("Sources/CCPets/App/main.m")) throw Error("npm package would compile on install");
@@ -247,7 +253,19 @@ if find "${INSTALLED_APP}/Contents/MacOS" -maxdepth 1 -type f \( -name '*.webp' 
   print -u2 "应用可执行目录不应包含精灵图"
   exit 1
 fi
-find "${INSTALLED_APP}/Contents/Resources" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .
+BUILTIN_PET_SRC="${PROJECT_DIR}/Sources/CCPets/Resources/ByteMochi"
+for resource_root in "${PROJECT_DIR}/.build/release" "${INSTALLED_APP}/Contents/Resources"; do
+  [[ ! -e "$resource_root/ByteMochi.webp" ]]
+  for rel in VERSION SKILL.md agents/openai.yaml scripts/studio.py references/{hd-clips,gestures}.md; do
+    cmp "$PROJECT_DIR/skills/cc-pets-studio/$rel" "$resource_root/Skills/cc-pets-studio/$rel"
+  done
+  for pet_file in "$BUILTIN_PET_SRC"/*.(webp|png|json)(.); do
+    cmp "$pet_file" "$resource_root/BundledPets/ByteMochi/${pet_file:t}"
+  done
+done
+for studio_client in .agents .codex .claude .gemini/antigravity-cli; do
+  [[ ! -e "$HOME/$studio_client/skills/cc-pets-studio" ]]
+done
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" CC_PETS_SKIP_APP_STOP=1 \
   "${PROJECT_DIR}/scripts/uninstall-app.sh" >/dev/null
 [[ ! -e "${INSTALLED_APP}" && ! -e "$installed_pair" ]]
@@ -687,7 +705,16 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PROJECT_DIR}/tests/image-loader-harness.m" \
   -o "${IMAGE_LOADER_TMP}/image-loader-test"
 "${IMAGE_LOADER_TMP}/image-loader-test" \
-  "${PROJECT_DIR}/Sources/CCPets/Resources/ByteMochi.webp"
+  "${BUILTIN_PET_SRC}/spritesheet.webp"
+
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -framework Cocoa -framework QuartzCore -framework ImageIO \
+  "${PET_SRC[CCPetsPetEnhancement.m]:?}" "${PET_SRC[PetView.m]:?}" \
+  "${PET_SRC[CCPetsIdleLayers.m]:?}" \
+  "${PET_SRC[PetView+MicroBehavior.m]:?}" "${PROJECT_DIR}/tests/pet-enhancement-harness.m" \
+  -o "${IMAGE_LOADER_TMP}/pet-enhancement-test"
+"${IMAGE_LOADER_TMP}/pet-enhancement-test" \
+  "${PROJECT_DIR}/.build/release/BundledPets/ByteMochi/spritesheet.webp" "${IMAGE_LOADER_TMP}"
 
 # 在线宠物目录：精灵图行数、固定位置的页码、热门榜解析（含缓存读回）与默认排序、安装量文案。
 PET_CATALOG_TMP="$(mktemp -d /tmp/cc-pets-pet-catalog-test.XXXXXX)"
@@ -2355,6 +2382,12 @@ if grep -nE 'standardUserDefaults (setBool|setObject|setInteger|setDouble)' \
 fi
 
 UPDATE_RETRY_TMP="$(mktemp -d /tmp/cc-pets-update-retry-test.XXXXXX)"
+STUDIO_TMP="$(mktemp -d /tmp/cc-pets-studio-test.XXXXXX)"
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -framework Foundation \
+  "${PET_SRC[CCPetsStudioSkill.m]:?}" "${PET_SRC[CCPetsVersion.m]:?}" "${PET_SRC[CCPetsL10n.m]:?}" \
+  "${PROJECT_DIR}/tests/studio-skill-harness.m" -o "${STUDIO_TMP}/studio-test"
+"${STUDIO_TMP}/studio-test" "${PROJECT_DIR}/.build/release/Skills/cc-pets-studio" "${STUDIO_TMP}"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -framework Foundation \

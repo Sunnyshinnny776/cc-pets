@@ -496,6 +496,69 @@ The first nine rows contain idle, right drag, left drag, right-side interaction,
 head, pocket, feet, click, and left-side interaction animations. The two v2 rows
 add 16-direction mouse tracking while idle.
 
+### AI Studio
+
+Open **Main menu → Pet → AI Studio** and click **Install** for the client you use.
+Start a new session in that client and paste a prompt to create a pet, upgrade a
+pet, add an animation or repair artwork. The workspace also opens from this page.
+New artwork requires image generation or your own images.
+
+The app bundles [cc-pets-studio](skills/cc-pets-studio/SKILL.md) for offline
+installation. Each client is opt-in. App updates leave client installations
+alone. Use this page to check versions, update or uninstall a managed skill.
+Local edits are backed up to `~/.cc-pets/skill-backups/` after confirmation.
+Manual installations, pets and workspace files are preserved.
+
+| Client | Installation directory |
+|---|---|
+| [Codex CLI](https://developers.openai.com/codex/skills) | `~/.agents/skills/cc-pets-studio/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
+
+**Make an enhanced copy.** The bundled skill
+can reuse a single closed-eye pose and a matching open-eye pose to vary blinks
+every 2–5 idle loops. Ask your agent to follow the skill or run the example
+from the repository root with Python 3.9+ and Pillow 9.1+ with WebP support.
+
+```sh
+tool=skills/cc-pets-studio/scripts/studio.py
+sheet=Sources/CCPets/Resources/ByteMochi
+work="$(python3 "$tool" workspace ByteMochi)"
+python3 "$tool" inspect "$sheet" "$work/idle.png"
+python3 "$tool" plan "$sheet" "$work/plan" --kind creature
+```
+
+ByteMochi already includes high-resolution artwork, layers and gestures. To upgrade
+another pet, use its directory as the source and check the numbered poses in `idle.png` first.
+For a matching blink pair, run `python3 "$tool" build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
+frame followed by the matching open frame. Illustrations can use `--smooth`
+to change scaling. Review `preview.gif` in the new folder (original on the
+left) and check `idle-review.json` for motion between adjacent poses, including
+the loop seam. Choose one installation mode after review.
+
+- **Add** with `python3 "$tool" install "$work/package" --mode add`. The new
+  name is the original name plus `-HD`. An existing destination stops installation.
+- **Replace** an installed external pet with `python3 "$tool" install "$work/package" --mode replace`.
+  The installer moves the entire original directory to `backup-*/<name>/` in this run
+  before publishing the new version under the original name. It attempts to
+  restore the backup if publication fails.
+
+Only runtime files go into `~/.cc-pets/pets/`. Drafts and previews stay in
+`~/.cc-pets/workspace/<name>/<run>/`. The optional `cc-pet.json`
+is bound to the sheet's hash, so rebuild it after changing the image. Older
+versions ignore it.
+
+For a nonliving character, use `--kind machine`, `--kind object` or `--kind abstract`.
+These keep the original sprite animation and disable extra breathing, spontaneous
+glances, cursor tracking, multi-click emotions and landing squash. For a stationary
+object, add `--idle-frame 0` after checking that frame. Use `--track` to opt into
+existing v2 directions. Standby requires an explicit clip.
+
+The plan contains a reference sheet and a list of artwork to supply. The [asset guide](skills/cc-pets-studio/references/hd-clips.md)
+covers full row assembly, independent layers and optional standby, resume and accent clips.
+For [individual gestures](skills/cc-pets-studio/references/gestures.md) with
+weights and cooldowns, try `--kind humanoid --personality lazy --actions yawn stretch chin-rest` when planning.
+
 ## Quota and local usage data
 
 Codex quota data comes from the official Codex App Server interface. CC Pets starts
@@ -577,7 +640,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown
 ## Pet assets
 
 This project does not operate an asset registry. The repository and npm package
-contain one original built-in asset, ByteMochi (`ByteMochi.webp`), distributed under the
+contain one original built-in pet, ByteMochi, distributed under the
 MIT License. All other assets are downloaded by the user to
 `~/.cc-pets/pets/<name>/` and are not part of this repository or npm package.
 

@@ -1,0 +1,381 @@
+#import "PetView+Private.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <assert.h>
+
+const NSTimeInterval PetFrameInterval = 0.22;
+@interface PetView (TestClock)
+- (void)nextFrame:(NSTimer *)timer;
+- (void)startBreathAtTime:(CFTimeInterval)time;
+- (void)stopBreathing;
+@end
+
+static void Save(NSDictionary *config, NSString *path) {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:config options:0 error:NULL];
+    assert([json writeToFile:path atomically:YES]);
+}
+
+static void WaitForAction(PetView *view) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (view.pendingAction && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+    assert(!view.pendingAction);
+}
+
+static NSString *Digest(NSData *data) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hash = [NSMutableString string];
+    for (NSUInteger i = 0; i < sizeof digest; i++) [hash appendFormat:@"%02x", digest[i]];
+    return hash;
+}
+
+static void VerifyClips(PetView *view, NSString *path, NSMutableDictionary *config) {
+    NSString *directory = path.stringByDeletingLastPathComponent;
+    NSString *sidecar = [directory stringByAppendingPathComponent:@"cc-pet.json"];
+    NSBitmapImageRep *strip = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:24 pixelsHigh:13 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    memset(strip.bitmapData, 0, strip.bytesPerRow * 13);
+    NSUInteger red[] = {255, 0, 0, 255}, blue[] = {0, 0, 255, 255};
+    [strip setPixel:red atX:5 y:5];
+    [strip setPixel:blue atX:17 y:5];
+    NSData *png = [strip representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    NSDictionary *entry = @{@"sha256": Digest(png), @"durationsMs": @[@100, @300]};
+    NSMutableDictionary *clips = [NSMutableDictionary dictionary];
+    for (NSString *name in @[@"idle", @"sleep", @"wake", @"stretch"]) {
+        NSString *file = [directory stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]];
+        assert([png writeToFile:file options:NSDataWritingWithoutOverwriting error:NULL]);
+        clips[name] = entry;
+    }
+    config[@"clips"] = clips;
+    Save(config, sidecar);
+    view.lowPowerMode = view.reduceMotion = NO;
+    [view applySheet:view.sheet petID:@"clips" rowCount:9 spritePath:path];
+    assert([view.activeClip isEqual:@"idle"]);
+    [view updateLayer];
+    assert(CGImageGetWidth((__bridge CGImageRef)view.spriteLayer.contents) == 12);
+    CAKeyframeAnimation *animation = (id)[view.spriteLayer animationForKey:@"petClip"];
+    assert(animation.values.count == 2 && fabs(animation.duration - 0.4) < 0.001);
+    assert(fabs(animation.keyTimes.lastObject.doubleValue - 0.25) < 0.001);
+    view.lastActivityTime = CFAbsoluteTimeGetCurrent() - 179;
+    [view nextFrame:nil];
+    assert([view.activeClip isEqual:@"idle"]);
+    view.lastActivityTime = CFAbsoluteTimeGetCurrent() - 180;
+    [view nextFrame:nil];
+    assert([view.activeClip isEqual:@"sleep"]);
+    view.lastActivitySavedAt = CFAbsoluteTimeGetCurrent();
+    [view noteActivity];
+    assert([view.activeClip isEqual:@"wake"]);
+    view.animationSuspended = YES;
+    assert(!view.frameTimer && view.spriteLayer.speed == 0);
+    view.animationSuspended = NO;
+    view.clipEnd = 1;
+    [view nextFrame:nil];
+    assert([view.activeClip isEqual:@"idle"]);
+    assert([view playClip:@"stretch"]);
+    [view handleAgentEvent:@"PreToolUse" tool:@"edit" failed:NO];
+    assert(!view.activeClip && ![view.spriteLayer animationForKey:@"petClip"]);
+    assert(view.rowIndex == 7 && view.agentActive && ![view playClip:@"sleep"]);
+    [view resetAgentToIdle];
+    assert([view.activeClip isEqual:@"idle"]);
+    clips[@"sleep"] = @{@"sha256": @"bad", @"durationsMs": @[@100, @100]};
+    clips[@"stretch"] = @{@"sha256": Digest(png), @"durationsMs": @[@0, @100]};
+    clips[@"idle"] = @{@"sha256": Digest(png), @"durationsMs": @[@100]};
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"broken" rowCount:9 spritePath:path];
+    assert(!view.activeClip && ![view.spriteLayer animationForKey:@"petClip"]);
+    assert(!view.enhancement.clips[@"sleep"] && !view.enhancement.clips[@"stretch"]);
+    assert(!view.enhancement.clips[@"wake"]);
+    [config removeObjectForKey:@"clips"];
+}
+
+static void VerifyObject(PetView *view, NSString *path, NSMutableDictionary *config) {
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    NSString *sidecar = [dir stringByAppendingPathComponent:@"cc-pet.json"];
+    config[@"behavior"] = @{@"motion": @"none", @"scan": @NO, @"track": @NO,
+                            @"emotes": @NO, @"rigid": @YES, @"idleFrame": @3};
+    config[@"profile"] = @"work-v1";
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"box" rowCount:9 spritePath:path];
+    assert([view.enhancement.motion isEqual:@"none"] && view.enhancement.disableEmotes && view.enhancement.rigid);
+    assert(view.microBehaviorTable.count == 0 && !view.hasLookRows);
+    for (int i = 0; i < 30; i++) [view nextFrame:nil];
+    assert(view.frameIndex == 3 && !view.activeClip);
+    [view startMicroBehavior];
+    assert(!view.microActive && view.rowIndex == 0);
+    [view playRow:3 throughFrame:3 oneShot:YES];
+    for (int i = 0; i < 4; i++) [view nextFrame:nil];
+    assert(view.rowIndex == 0 && view.frameIndex == 3);
+    [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+    assert(view.rowIndex == 8);
+    [view handleAgentEvent:@"Stop" tool:nil failed:NO];
+    assert(view.rowIndex == 3 && view.frameIndex == 0 && view.frames.count == 4);
+    [view resetAgentToIdle];
+
+    // Reuse the test strip as two registered parts and three independent event clips.
+    NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"idle.png"]];
+    NSDictionary *entry = @{@"sha256": Digest(data), @"durationsMs": @[@100, @300]};
+    for (NSString *name in @[@"layers", @"standby", @"resume", @"accent"]) {
+        NSString *file = [dir stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]];
+        assert([data writeToFile:file options:NSDataWritingWithoutOverwriting error:NULL]);
+    }
+    config[@"behavior"] = @{@"motion": @"none", @"scan": @NO, @"track": @NO};
+    config[@"clips"] = @{@"standby": entry, @"resume": entry, @"accent": entry};
+    NSDictionary *spin = @{@"motion": @"spin", @"anchor": @[@0.5, @0.25], @"periodMs": @2000};
+    NSDictionary *pulse = @{@"motion": @"pulse", @"anchor": @[@0.5, @0.5],
+                            @"periodMs": @1200, @"minOpacity": @0.3};
+    NSMutableDictionary *layers = [@{@"layout": @"parts-v1", @"sha256": Digest(data),
+                                     @"parts": @[spin, pulse]} mutableCopy];
+    config[@"idleLayers"] = layers;
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"machine" rowCount:9 spritePath:path];
+    [view updateLayer];
+    CALayer *root = view.idleLayers.root;
+    assert(root.sublayers.count == 2 && !root.hidden && !view.spriteLayer.contents);
+    assert(root.sublayers[0].anchorPoint.y == 0.75);
+    CABasicAnimation *rotation = (id)[root.sublayers[0] animationForKey:@"partMotion"];
+    CABasicAnimation *opacity = (id)[root.sublayers[1] animationForKey:@"partMotion"];
+    assert([rotation.keyPath isEqual:@"transform.rotation.z"] && rotation.duration == 2);
+    assert([opacity.keyPath isEqual:@"opacity"] && opacity.autoreverses);
+    view.reduceMotion = YES;
+    [view updateLayer];
+    assert(!root.sublayers[0].animationKeys.count && !root.sublayers[1].animationKeys.count);
+    view.reduceMotion = NO;
+    [view startMicroBehavior];
+    assert(view.pendingAction);
+    [view noteActivity];
+    assert(!view.pendingAction);
+    [view startMicroBehavior];
+    WaitForAction(view);
+    assert([view.activeClip isEqual:@"stretch"] && !view.microActive);
+    view.clipEnd = 1;
+    view.lastActivityTime = CFAbsoluteTimeGetCurrent() - 181;
+    [view nextFrame:nil];
+    assert([view.activeClip isEqual:@"sleep"]);
+    [view nextFrame:view.frameTimer];
+    assert(view.frameTimer.fireDate.timeIntervalSinceNow > 10);
+    [view noteActivity];
+    assert([view.activeClip isEqual:@"wake"]);
+    assert(view.frameTimer.fireDate.timeIntervalSinceNow < 1);
+    [view handleAgentEvent:@"PreToolUse" tool:@"edit" failed:NO];
+    assert(!view.activeClip && view.rowIndex == 7);
+    [view resetAgentToIdle];
+
+    NSDictionary *body = @{@"motion": @"static", @"anchor": @[@0.5, @0.5]};
+    NSDictionary *band = @{@"body": @1, @"chest": @[@0.4,@0.64],
+        @"followers": @[@{@"layer": @0, @"gain": @0.55, @"delayMs": @140}]};
+    config[@"behavior"] = @{@"motion": @"layered", @"breathing": band};
+    Save(config, sidecar);
+    assert([[CCPetsPetEnhancement loadForSprite:path rowCount:9].motion isEqual:@"subtle"]);
+    layers[@"parts"] = @[spin, body];
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"layered" rowCount:9 spritePath:path];
+    [view updateLayer];
+    [view startBreathAtTime:CACurrentMediaTime()];
+    CALayer *subject = view.idleLayers.root.sublayers[1];
+    CALayer *accessory = view.idleLayers.root.sublayers[0];
+    CAKeyframeAnimation *lift = (id)[subject animationForKey:@"breath"];
+    CAKeyframeAnimation *follow = (id)[accessory animationForKey:@"breath"];
+    assert([lift.keyPath isEqual:@"bounds.size.height"] && [follow.keyPath isEqual:@"position.y"]);
+    assert(subject.anchorPoint.y == 0 && subject.position.y == 0);
+    assert(fabs(subject.contentsCenter.origin.y - 0.36) < 0.0001);
+    assert(fabs(follow.beginTime - lift.beginTime - 0.14) < 0.0001);
+    assert(fabs([follow.values[1] doubleValue] / [lift.values[1] doubleValue] - 0.55) < 0.0001);
+    assert([accessory animationForKey:@"partMotion"]);
+    [view bumpExertion];
+    [view bumpExertion];
+    assert([subject animationForKey:@"breath"].beginTime == lift.beginTime);
+    view.reduceMotion = YES;
+    [view updateBreathingAnimation];
+    assert(![subject animationForKey:@"breath"] && ![accessory animationForKey:@"breath"]);
+    view.reduceMotion = NO;
+    layers[@"parts"] = @[@{@"motion": @"spin", @"periodMs": @1}, pulse];
+    Save(config, sidecar);
+    [view applySheet:view.sheet petID:@"invalid-parts" rowCount:9 spritePath:path];
+    assert(!view.idleLayers && !root.superlayer && view.enhancement.clips.count == 3);
+    [config removeObjectsForKeys:@[@"behavior", @"idleLayers", @"clips", @"profile"]];
+}
+
+static void VerifyFurEdges(CCPetsPetEnhancement *pet) {
+    assert(pet.darkFurEdges);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, 96, 96, 8, 384, space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 0.6);
+    CGContextFillRect(ctx, CGRectMake(8, 8, 80, 80));
+    CGContextSetRGBFillColor(ctx, 0.15, 0.16, 0.18, 1);
+    CGContextFillRect(ctx, CGRectMake(9, 9, 78, 78));
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+    CGContextFillRect(ctx, CGRectMake(40, 40, 16, 16));
+    unsigned char *rgba = CGBitmapContextGetData(ctx);
+    const NSInteger edge = (48*96+8)*4, eye = (48*96+48)*4;
+    unsigned char alpha = rgba[edge+3];
+    assert(rgba[edge] > 140);
+    id input = CFBridgingRelease(CGBitmapContextCreateImage(ctx));
+    id output = [pet displayFrame:input];
+    CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 96, 96), (__bridge CGImageRef)output);
+    assert(rgba[edge] < 80 && rgba[edge+3] == alpha);
+    assert(rgba[eye] == 255 && rgba[eye+3] == 255 && rgba[3] == 0);
+    CGContextRelease(ctx);
+}
+
+static void VerifyByteMochi(PetView *view, NSString *path) {
+    NSImage *sheet = [[NSImage alloc] initWithContentsOfFile:path];
+    assert(sheet && sheet.size.width == 3072 && sheet.size.height == 3744);
+    [view applySheet:sheet petID:@"builtin:ByteMochi.webp" rowCount:9 spritePath:path];
+    assert(view.enhancement.byteMochiActions && view.enhancement.clips.count == 7);
+    assert(view.enhancement.idleActions.count == 5);
+    assert(view.enhancement.clips[@"yawn"].weight == 4 && view.enhancement.clips[@"yawn"].cooldown == 30);
+    VerifyFurEdges(view.enhancement);
+    [view updateLayer];
+    CALayer *layers = view.idleLayers.root;
+    assert(layers.sublayers.count == 6 && !layers.hidden && !view.spriteLayer.contents);
+    assert([layers.sublayers[0] animationForKey:@"sway"]);
+    [view startBreathAtTime:CACurrentMediaTime()];
+    CAKeyframeAnimation *breath = (id)[layers.sublayers[3] animationForKey:@"breath"];
+    assert(breath.additive && ![view.spriteLayer animationForKey:@"breath"]);
+    assert([breath.values[0] doubleValue] == 0 && [breath.values[4] doubleValue] == 0);
+    assert([breath.values[1] doubleValue] > 0 && [breath.values[1] doubleValue] < 1.1);
+    assert(breath.keyTimes[3].doubleValue - breath.keyTimes[2].doubleValue > breath.keyTimes[1].doubleValue);
+    assert(![layers.sublayers[0] animationForKey:@"breath"]);
+    assert([layers.sublayers[4] animationForKey:@"breath"].beginTime == breath.beginTime);
+    assert([layers.sublayers[1] animationForKey:@"breath"].beginTime > breath.beginTime);
+    for (int i = 0; i < 7; i++) [view nextFrame:nil];
+    assert([layers.sublayers[4] animationForKey:@"blink"]);
+    for (int i = 0; i < 5; i++) [view nextFrame:nil];
+    assert([layers.sublayers[1] animationForKey:@"twitch"] || [layers.sublayers[2] animationForKey:@"twitch"]);
+    for (NSInteger row = 1; row <= 8; row++) {
+        [view playRow:row throughFrame:3 oneShot:NO];
+        [view updateLayer];
+        assert(layers.hidden && view.spriteLayer.contents);
+    }
+    [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+    assert(view.rowIndex == 8);
+    [view handleAgentEvent:@"PreToolUse" tool:@"Edit" failed:NO];
+    assert(view.rowIndex == 7 && view.frameTimer.timeInterval < PetFrameInterval);
+    [view handleAgentEvent:@"PermissionRequest" tool:nil failed:NO];
+    assert(view.rowIndex == 6);
+    [view handleAgentEvent:@"Stop" tool:nil failed:NO];
+    assert(view.oneShot && view.frameIndex == 4 && view.rowIndex == 3);
+    for (int i = 0; i < 6; i++) [view nextFrame:nil];
+    [view updateLayer];
+    assert(!view.agentActive && !layers.hidden && view.frameTimer.timeInterval == PetFrameInterval);
+    // Force each new gesture to be the only eligible one, then exhaust the pool.
+    view.microBehaviorTable = @[];
+    [view startMicroBehavior];
+    assert(view.pendingAction);
+    view.animationSuspended = YES;
+    assert(!view.pendingAction);
+    view.animationSuspended = NO;
+    for (NSString *name in @[@"yawn", @"stretch", @"chin-rest", @"eye-rub", @"blush"]) {
+        for (NSString *other in view.enhancement.idleActions) view.nextActionTimes[other] = @(DBL_MAX);
+        [view.nextActionTimes removeObjectForKey:name];
+        [view startMicroBehavior];
+        WaitForAction(view);
+        assert([view.activeClip isEqual:name] && !view.microActive);
+        assert(view.nextActionTimes[name].doubleValue == view.clipEnd + view.enhancement.clips[name].cooldown);
+        [view updateLayer];
+        assert(layers.hidden && [view.spriteLayer animationForKey:@"petClip"]);
+        view.clipEnd = 1;
+        [view nextFrame:nil];
+        assert(!view.activeClip && !view.activeClipFrames);
+        view.microCountdown = 0;
+        [view startMicroBehavior];
+        assert(!view.activeClip && !view.microActive && view.microCountdown > 0);
+    }
+    for (NSString *name in @[@"sleep", @"wake"]) {
+        assert([view playClip:name]);
+        [view updateLayer];
+        assert(layers.hidden && [view.spriteLayer animationForKey:@"petClip"]);
+        [view startBreathAtTime:CACurrentMediaTime()];
+        CAAnimation *sleepBreath = [view.spriteLayer animationForKey:@"breath"];
+        if ([name isEqual:@"sleep"]) assert(sleepBreath.duration >= 5.1 && sleepBreath.duration <= 6.6);
+        else assert(!sleepBreath);
+    }
+    [view playRow:1 throughFrame:7 oneShot:NO];
+    assert(!view.activeClip);
+    [view applySheet:sheet petID:@"fallback" rowCount:9 spritePath:nil];
+    assert(!view.idleLayers && !layers.superlayer && view.frameTimer.timeInterval == PetFrameInterval);
+    assert(!view.nextActionTimes.count);
+    [view startBreathAtTime:CACurrentMediaTime()];
+    CAKeyframeAnimation *subtle = (id)[view.spriteLayer animationForKey:@"breath"];
+    assert([subtle.keyPath isEqual:@"transform.scale.y"] && !subtle.additive);
+    assert([subtle.values[0] doubleValue] == 1 && [subtle.values[1] doubleValue] < 1.004);
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        assert(argc == 3);
+        NSString *directory = @(argv[2]);
+        NSString *path = [directory stringByAppendingPathComponent:@"spritesheet.webp"];
+        NSString *sidecar = [directory stringByAppendingPathComponent:@"cc-pet.json"];
+        NSData *data = [NSData dataWithContentsOfFile:@(argv[1])];
+        assert([data writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL]);
+        assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
+        NSMutableDictionary *config = [@{@"version": @1, @"rows": @9, @"sha256": Digest(data),
+            @"sampling": @"smooth", @"blink": @{@"closed": @2, @"open": @1}} mutableCopy];
+        Save(config, sidecar);
+        assert(![CCPetsPetEnhancement loadForSprite:path rowCount:11]);
+
+        NSImage *sheet = [[NSImage alloc] initWithContentsOfFile:path];
+        assert(sheet);
+        PetView *view = [[PetView alloc] initWithFrame:NSMakeRect(0, 0, 144, 150)
+            sheet:sheet rowCount:9 spritePath:path];
+        assert(view.enhancement.smooth);
+        assert([view.spriteLayer.magnificationFilter isEqual:kCAFilterLinear]);
+        NSInteger lastBlink = 0;
+        for (NSInteger cycle = 1; cycle <= 40; cycle++) {
+            for (NSInteger frame = 0; frame < 6; frame++) {
+                if (frame == 2) {
+                    if (view.frameIndex == 2) {
+                        assert(cycle - lastBlink >= 2 && cycle - lastBlink <= 5);
+                        lastBlink = cycle;
+                    } else {
+                        assert(view.frameIndex == 1 && cycle - lastBlink < 5);
+                    }
+                } else assert(view.frameIndex == frame);
+                [view nextFrame:nil];
+            }
+        }
+        [view playRow:4 throughFrame:4 oneShot:YES];
+        for (NSInteger i = 0; i < 5; i++) {
+            assert(view.rowIndex == 4 && view.frameIndex == i);
+            [view nextFrame:nil];
+        }
+        assert(view.rowIndex == 0 && !view.oneShot);
+        [view applySheet:sheet petID:@"original" rowCount:9 spritePath:nil];
+        assert(!view.enhancement && [view.spriteLayer.minificationFilter isEqual:kCAFilterNearest]);
+        for (NSInteger i = 0; i < 12; i++) {
+            assert(view.frameIndex == i % 6);
+            [view nextFrame:nil];
+        }
+
+        for (id bad in @[@{}, @42, @{@"closed": @6, @"open": @1},
+                         @{@"closed": @YES, @"open": @2}, @{@"closed": @2, @"open": @2},
+                         @{@"closed": @0.5, @"open": @2}]) {
+            config[@"blink"] = bad;
+            Save(config, sidecar);
+            assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
+        }
+        config[@"blink"] = @{@"closed": @0, @"open": @3};
+        Save(config, sidecar);
+        [view applySheet:sheet petID:@"enhanced" rowCount:9 spritePath:path];
+        assert(view.frameIndex == 3);
+        [config removeObjectForKey:@"blink"];
+        Save(config, sidecar);
+        assert([CCPetsPetEnhancement loadForSprite:path rowCount:9].smooth);
+        VerifyClips(view, path, config);
+        VerifyObject(view, path, config);
+        config[@"sha256"] = @"mismatch";
+        Save(config, sidecar);
+        assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
+        assert([@"{" writeToFile:sidecar atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
+        VerifyByteMochi(view, @(argv[1]));
+        puts("PetView enhanced idle, action, switch, fallback and built-in ByteMochi checks passed");
+    }
+    return 0;
+}
