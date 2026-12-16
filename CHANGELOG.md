@@ -56,6 +56,12 @@ truth for the version.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
 
+## [2.6.0-beta.19] - 2026-12-16
+
+- Bring ByteMochi to life with layered breathing, independent gestures and a three-minute sleep timer.
+- Install the optional CC Pets Studio skill from **Pet → AI Studio** for each AI client you use.
+- Preview new pets, add animations and repair idle loops while preserving existing artwork and settings.
+
 ## [2.6.0-beta.18] - 2026-12-09
 
 - Jump to the matching Rex session from bubbles, status cards and the session list. Turn on Remote Control in Rex Settings → General to select the tab as well.
