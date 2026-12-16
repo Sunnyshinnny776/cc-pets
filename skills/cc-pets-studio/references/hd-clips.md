@@ -3,7 +3,7 @@
 ## 生成绘制清单
 
 ```sh
-python3 "$TOOL" plan "$SOURCE" "$WORK/plan" --kind "$KIND"
+cc-pets studio plan "$SOURCE" "$WORK/plan" --kind "$KIND"
 ```
 
 打开 `plan/references.png`、`plan/idle.png` 和 `plan/jobs.json`。记录外形、材质、配色、标志、底边或悬浮中心。先确定一张正面样张。用当前会话的生图工具逐条制作，附上原图、统一样张、sharedPrompt 和该行 prompt。按实际造型细化动作，保持比例、视角和固定点。禁止给无脸物件加五官。标志的左右方向不能随意镜像。用户未授权外发原图时按本地工具或已有素材制作。没有生图能力时交付已有素材能完成的部分和准确缺图清单，不要把待制作任务说成成品。
@@ -15,7 +15,7 @@ python3 "$TOOL" plan "$SOURCE" "$WORK/plan" --kind "$KIND"
 用整组统一尺度和基线对齐角色。生成图若间距不匀，先选取完整姿势，再按共同坐标放入等宽格，避免逐格拉伸。待机图以一张中性姿势为参照，保持脸部高度、肩线、支点和镜头不变。不要画大幅呼吸、抬头或上下蹲。常规待机行每 1.32 秒就重复，单次抬头应单独制作。检查 `idle-review.json` 标出的相邻帧和首尾接缝，同时目视检查透明边缘、连帧尺寸、标志、固定点、旋转中心与跳跃高度。不要生成人为占位图。
 
 ```sh
-python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND" --rows "$ROWS" --smooth
+cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --rows "$ROWS" --smooth
 ```
 
 工具补齐透明空格，保存新表并生成每一行的 `row-N.gif`。整套重绘使用 `work-v1` 映射，零基行号 3 为完成反馈，4 为提示，5 为错误，6 为等待，7 为执行，8 为思考。不要把第 3 行未使用的四格当作必填。未传 `--rows` 时保留原表字节及常规事件映射。整套重绘和以下可选能力可以在同一次 build 中组合。
@@ -42,7 +42,7 @@ python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND" --rows "$ROWS" --
 旧键 sleep、wake、stretch 与后三项一一对应。同一动作只用一种名称。无需休眠的角色省略 standby 和 resume，不会自动触发睡眠。任务和拖动会抢占动作。每条 1 到 24 帧，40 到 5000 毫秒一帧，每格宽高比 12:13，允许 2% 误差。每条带使用 8 位透明 PNG，文件最多 8 MiB。条带和分层图总计最多 1200 万像素。
 
 ```sh
-python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND" --clips "$CLIPS" --smooth
+cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --clips "$CLIPS" --smooth
 ```
 
 ## 通用分层待机
@@ -64,7 +64,7 @@ python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND" --clips "$CLIPS" 
 - 所有动态部件的 periodMs 为一个周期，400 到 60000 毫秒。不同部件可用不同周期。系统减弱动态效果时显示原位。
 
 ```sh
-python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind machine --layers "$LAYERS" --clips "$CLIPS" --smooth
+cc-pets studio build "$SOURCE" "$WORK/package" --kind machine --layers "$LAYERS" --clips "$CLIPS" --smooth
 ```
 
 检查 `sizes.png`、`preview.gif` 和各动作 GIF。分层预览只用于检查运动范围，桌面上的时间曲线和低功耗模式会有差异。图层或动作条带无法载入时回退原表。通用分层不会套用 ByteMochi 的六层猫专用逻辑。

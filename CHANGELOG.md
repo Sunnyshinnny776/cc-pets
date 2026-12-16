@@ -42,6 +42,7 @@ truth for the version.
 
 ### Pets
 
+- Move asset preparation, validation, GIF previews and installation into the native `cc-pets studio` CLI. Update the optional Studio skill to 1.1.0 in AI Studio to use these commands.
 - Give ByteMochi a high-resolution sprite sheet, layered breathing and independent gestures. Pets with a sleep animation rest after three minutes of inactivity.
 - Add **AI Studio** to the Pet page. Install, update or remove the optional `cc-pets-studio` skill separately for Codex CLI, Claude Code and Antigravity CLI.
 - Create and upgrade pets, add individual animations and check for jumps in idle loops. Install a separate copy or back up the original before replacing it.

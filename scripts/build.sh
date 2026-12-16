@@ -94,6 +94,7 @@ CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
   "${INCLUDE_FLAGS[@]}" \
   -framework Cocoa \
   -framework CoreServices \
+  -framework CoreText \
   -framework ImageIO \
   -framework Security -framework IOKit \
   -framework QuartzCore \
@@ -126,7 +127,7 @@ studio_src="$PROJECT_DIR/skills/cc-pets-studio"
 for dest in "$BUILD_DIR" "$APP_RESOURCES_DIR"; do
   studio="$dest/Skills/cc-pets-studio"
   rm -rf -- "$studio"
-  for rel in VERSION SKILL.md agents/openai.yaml scripts/studio.py references/{hd-clips,gestures}.md; do
+  for rel in VERSION SKILL.md agents/openai.yaml references/{hd-clips,gestures}.md; do
     mkdir -p "$studio/${rel:h}"
     cp "$studio_src/$rel" "$studio/$rel"
   done

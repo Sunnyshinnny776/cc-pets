@@ -287,26 +287,25 @@ CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md
 
 **制作宠物增强副本**。随项目提供的 Skill
 可检查已有精灵图，复用一对闭眼和睁眼帧，让宠物每隔 2 到 5 轮待机循环随机眨眼。
-可以让 AI 读取该文件并按指引制作，或用 Python 3.9+ 和 Pillow 9.1+ 直接运行工具。
-以下示例在仓库根目录运行，需要 Pillow 支持 WebP。
+可以让 AI 按 Skill 指引制作，也可以直接使用原生 `cc-pets studio`，无需额外运行环境。
+在「AI 制作」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
 
 ```sh
-tool=skills/cc-pets-studio/scripts/studio.py
-sheet=Sources/CCPets/Resources/ByteMochi
-work="$(python3 "$tool" workspace ByteMochi)"
-python3 "$tool" inspect "$sheet" "$work/idle.png"
-python3 "$tool" plan "$sheet" "$work/plan" --kind creature
+sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
+work="$(cc-pets studio workspace ByteMochi)"
+cc-pets studio inspect "$sheet" "$work/idle.png"
+cc-pets studio plan "$sheet" "$work/plan" --kind creature
 ```
 
 内置 ByteMochi 已包含高清精灵图、分层待机和独立动作。升级其他宠物时，将 `sheet` 换成对应的目录，
-根据 `idle.png` 选帧。用 `python3 "$tool" build "$sheet" "$work/package" --blink CLOSED OPEN`
+根据 `idle.png` 选帧。用 `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`
 打包时，先填闭眼编号，再填姿势最接近的睁眼编号。
 插画可以使用 `--smooth` 改善缩放观感，它不会增加原画细节。查看 `preview.gif`（左原版、右增强）
 和 `idle-review.json`，复核头部或脚底跳动明显的帧。工作文件留在
 `~/.cc-pets/workspace/<原名>/<批次>/`。确认后选择一种安装方式。
 
-- **仅新增**。运行 `python3 "$tool" install "$work/package" --mode add`，安装名为原名加 `-HD`，重名时停止。
-- **覆盖原宠物**。仅限已安装的外部宠物。运行 `python3 "$tool" install "$work/package" --mode replace`，
+- **仅新增**。运行 `cc-pets studio install "$work/package" --mode add`，安装名为原名加 `-HD`，重名时停止。
+- **覆盖原宠物**。仅限已安装的外部宠物。运行 `cc-pets studio install "$work/package" --mode replace`，
   把完整旧目录移到本批次的 `backup-*/<原名>/` 后按原名安装。若安装失败，脚本会尝试恢复旧目录。
 
 两种模式都只把运行文件装进 `~/.cc-pets/pets/`。扩展文件 `cc-pet.json` 与原图指纹绑定，

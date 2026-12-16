@@ -78,7 +78,7 @@ static BOOL MoveExclusive(NSString *from, NSString *to, NSError **error) {
             encoding:NSUTF8StringEncoding error:NULL] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         BOOL valid = NO;
         CompareStableVersions(version, version, &valid);
-        if (valid && _bundledFiles[@"SKILL.md"] && _bundledFiles[@"scripts/studio.py"] &&
+        if (valid && _bundledFiles[@"SKILL.md"] &&
             _bundledFiles[@"references/gestures.md"] && _bundledFiles[@"references/hd-clips.md"] &&
             _bundledFiles[@"agents/openai.yaml"]) _bundledVersion = version;
         [self refresh];

@@ -1,0 +1,66 @@
+#import <Foundation/Foundation.h>
+
+// Shared validation for the desktop renderer and the native Studio command.
+static inline BOOL CCPetsNumberInRange(id value, double low, double high) {
+    return [value isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
+        [value doubleValue] >= low && [value doubleValue] <= high;
+}
+
+static inline BOOL CCPetsIntegerInRange(id value, NSInteger low, NSInteger high) {
+    return CCPetsNumberInRange(value, low, high) && [value doubleValue] == [value integerValue];
+}
+
+// 胸腹区按原图自上而下标定。仅允许固定的主体层，避免与旋转或摆动争用锚点。
+static inline BOOL CCPetsValidBreathing(NSDictionary *spec, NSArray *parts, NSUInteger count) {
+    if (!count || ![spec isKindOfClass:NSDictionary.class] ||
+        !CCPetsIntegerInRange(spec[@"body"], 0, count-1)) return NO;
+    NSUInteger body = [spec[@"body"] unsignedIntegerValue];
+    if (parts ? ![parts[body][@"motion"] isEqual:@"static"] : body != 3) return NO;
+    NSArray *band = spec[@"chest"];
+    if (![band isKindOfClass:NSArray.class] || band.count != 2 ||
+        !CCPetsNumberInRange(band[0], 0.05, 0.85) || !CCPetsNumberInRange(band[1], 0.15, 0.95) ||
+        [band[1] doubleValue] - [band[0] doubleValue] < 0.1 - 1e-9) return NO;
+    NSArray *followers = spec[@"followers"] ?: @[];
+    if (![followers isKindOfClass:NSArray.class] || followers.count >= count) return NO;
+    NSMutableIndexSet *seen = [NSMutableIndexSet indexSetWithIndex:body];
+    for (NSDictionary *entry in followers) {
+        if (![entry isKindOfClass:NSDictionary.class] ||
+            !CCPetsIntegerInRange(entry[@"layer"], 0, count-1) ||
+            !CCPetsNumberInRange(entry[@"gain"], 0, 1) ||
+            !CCPetsIntegerInRange(entry[@"delayMs"], 0, 350)) return NO;
+        NSUInteger layer = [entry[@"layer"] unsignedIntegerValue];
+        if ([seen containsIndex:layer]) return NO;
+        [seen addIndex:layer];
+    }
+    return YES;
+}
+
+// 只接受单个小写文件名。动画条带不能引用主图、图层或父目录。
+static inline BOOL CCPetsValidActionName(NSString *name) {
+    if (!name.length || name.length > 32 || [name hasPrefix:@"row-"] ||
+        [@[@"layers", @"spritesheet", @"preview", @"sizes"] containsObject:name]) return NO;
+    for (NSUInteger i = 0; i < name.length; i++) {
+        unichar ch = [name characterAtIndex:i];
+        if (ch >= 'a' && ch <= 'z') continue;
+        if (!i || (ch != '-' && (ch < '0' || ch > '9'))) return NO;
+    }
+    return YES;
+}
+
+static inline BOOL CCPetsValidParts(NSArray *parts) {
+    if (![parts isKindOfClass:NSArray.class] || !parts.count || parts.count > 8) return NO;
+    for (NSDictionary *part in parts) {
+        if (![part isKindOfClass:NSDictionary.class]) return NO;
+        NSArray *anchor = part[@"anchor"];
+        if (![anchor isKindOfClass:NSArray.class] || anchor.count != 2 ||
+            !CCPetsNumberInRange(anchor[0], 0, 1) || !CCPetsNumberInRange(anchor[1], 0, 1)) return NO;
+        NSString *motion = part[@"motion"];
+        if ([motion isEqual:@"static"]) continue;
+        if (![@[@"spin", @"sway", @"pulse"] containsObject:motion] ||
+            !CCPetsIntegerInRange(part[@"periodMs"], 400, 60000)) return NO;
+        if ([motion isEqual:@"sway"] && !CCPetsNumberInRange(part[@"degrees"], 1, 45)) return NO;
+        if ([motion isEqual:@"pulse"] && !CCPetsNumberInRange(part[@"minOpacity"], 0, 1)) return NO;
+    }
+    return YES;
+}

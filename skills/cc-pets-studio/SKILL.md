@@ -5,7 +5,7 @@ description: 为 macOS CC Pets 从创意或参考图创建原创桌宠，升级�
 
 # CC Pets Studio
 
-工具就在本 Skill 的 `scripts/studio.py`。根据当前 SKILL.md 的实际位置确定绝对路径 `SKILL_DIR`，不依赖项目仓库、当前目录或固定用户名。使用带 Pillow 9.1+ 的 Python 3.9+，读 WebP 需要 Pillow 支持 WebP。检查、打包和预览都可离线完成。重绘另需用户授权的图片生成工具或用户提供的画面。
+直接使用 CC Pets 自带的原生 `cc-pets studio`。先运行 `cc-pets studio --version` 检查命令是否可用。若终端找不到命令，使用 `"$HOME/Applications/CC Pets.app/Contents/MacOS/cc-pets" studio` 替代所有示例的命令前缀。两者均不可用时提示用户更新 CC Pets，切勿另行安装脚本依赖。检查、打包、预览和安装可离线完成。新画面需要用户授权的图片生成工具或用户提供的画面。
 
 ## 确认目标与制作位置
 
@@ -14,12 +14,11 @@ description: 为 macOS CC Pets 从创意或参考图创建原创桌宠，升级�
 3. 每次新制作先调用 workspace。续做同一批次则复用该批次，不覆盖已生成文件。所有参考图、提示词、生成原图、临时脚本、校对图、动作条带和成品都必须保存在本次 `WORK` 内。若生图工具有独立输出目录，将选中素材复制进 `WORK` 再处理。不要在项目、当前目录、Skill 目录、桌面、源目录或已安装宠物目录中创建制作文件。路径被拒绝时纠正路径，不要绕过校验。
 
 ```sh
-TOOL="$SKILL_DIR/scripts/studio.py"
-WORK="$(python3 "$TOOL" workspace "$NAME")" || exit 1
+WORK="$(cc-pets studio workspace "$NAME")" || exit 1
 cd "$WORK" || exit 1
 # 如果是从零创建，跳过两条 inspect 命令。
-python3 "$TOOL" inspect "$SOURCE" "$WORK/idle.png"
-python3 "$TOOL" inspect "$SOURCE" "$WORK/references.png" --references
+cc-pets studio inspect "$SOURCE" "$WORK/idle.png"
+cc-pets studio inspect "$SOURCE" "$WORK/references.png" --references
 ```
 
 workspace 返回独立的 `~/.cc-pets/workspace/<宠物名>/<时间戳-随机后缀>/`。向用户提供本次路径。跨终端时用已记录的绝对路径，不假设环境变量仍存在。
@@ -48,21 +47,21 @@ workspace 返回独立的 `~/.cc-pets/workspace/<宠物名>/<时间戳-随机后
 **从零创建**。先用 plan 生成绘制清单，根据创意确定统一样张，再按[素材与图层协议](references/hd-clips.md)制作完整的编号 PNG 条带。以下两条命令分别用于绘制前和绘制后，16 向跟随需要两步同时加 `--directions`。创建预览只显示新角色。
 
 ```sh
-python3 "$TOOL" plan "$NAME" "$WORK/plan" --new --kind "$KIND"
-python3 "$TOOL" build "$NAME" "$WORK/package" --new --kind "$KIND" --rows "$WORK/rows" --smooth
+cc-pets studio plan "$NAME" "$WORK/plan" --new --kind "$KIND"
+cc-pets studio build "$NAME" "$WORK/package" --new --kind "$KIND" --rows "$WORK/rows" --smooth
 ```
 
 **补动作或修复**。使用原宠物目录作为 SOURCE。只把本次变化的条带及其 clips.json 放入 CLIPS。extend 保留原表、行为、分层和已有条带，拒绝同名动作。repair 可替换指定动作或提供修正后的精灵图，须保持网格和单格尺寸。按问题选择下面一条命令。若只修复动作，用 `--clips "$CLIPS"` 替代 `--sheet`。修复后校对未修改的动作和图层。
 
 ```sh
-python3 "$TOOL" extend "$SOURCE" "$WORK/package" --clips "$CLIPS"
-python3 "$TOOL" repair "$SOURCE" "$WORK/package" --sheet "$WORK/corrected.png"
+cc-pets studio extend "$SOURCE" "$WORK/package" --clips "$CLIPS"
+cc-pets studio repair "$SOURCE" "$WORK/package" --sheet "$WORK/corrected.png"
 ```
 
 **整体升级**。以下是仅复用原图的最简示例。制作新动作时在同一次 build 中传入相应的 `--clips`、`--rows`、`--layers` 等参数。
 
 ```sh
-python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND"
+cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND"
 ```
 
 ## 待机稳定性
@@ -82,13 +81,13 @@ python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind "$KIND"
 **仅新增**。从零创建使用新名字。修改已有宠物时保留原宠物，严格使用原名加 `-HD`。例如 `墨团` 生成 `墨团-HD`。同名时停止并告知用户，不自动编号、覆盖或切换模式。
 
 ```sh
-python3 "$TOOL" install "$PACKAGE" --mode add
+cc-pets studio install "$PACKAGE" --mode add
 ```
 
 **覆盖原宠物**。先告知目标为 `~/.cc-pets/pets/<原名>/`，仅在明确授权覆盖时执行。脚本先校验新版并暂存，再将完整原目录移到本次工作区的 `backup-<随机后缀>/<原名>/`，原路径腾空后安装新版。失败会尝试恢复原目录。不要手动删除旧版或备份。
 
 ```sh
-python3 "$TOOL" install "$PACKAGE" --mode replace
+cc-pets studio install "$PACKAGE" --mode replace
 ```
 
 返回脚本打印的 installed 和 backup 绝对路径。仅安装运行文件。成功后在 CC Pets 宠物列表选择新名，或在覆盖后重新选择原名刷新。不要发布、提交或清理工作区。

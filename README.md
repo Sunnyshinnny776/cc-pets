@@ -517,28 +517,27 @@ Manual installations, pets and workspace files are preserved.
 
 **Make an enhanced copy.** The bundled skill
 can reuse a single closed-eye pose and a matching open-eye pose to vary blinks
-every 2–5 idle loops. Ask your agent to follow the skill or run the example
-from the repository root with Python 3.9+ and Pillow 9.1+ with WebP support.
+every 2–5 idle loops. Run the native `cc-pets studio` command directly or let your agent use the skill.
+Update older installations in AI Studio. The example uses the assets installed with the app.
 
 ```sh
-tool=skills/cc-pets-studio/scripts/studio.py
-sheet=Sources/CCPets/Resources/ByteMochi
-work="$(python3 "$tool" workspace ByteMochi)"
-python3 "$tool" inspect "$sheet" "$work/idle.png"
-python3 "$tool" plan "$sheet" "$work/plan" --kind creature
+sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
+work="$(cc-pets studio workspace ByteMochi)"
+cc-pets studio inspect "$sheet" "$work/idle.png"
+cc-pets studio plan "$sheet" "$work/plan" --kind creature
 ```
 
 ByteMochi already includes high-resolution artwork, layers and gestures. To upgrade
 another pet, use its directory as the source and check the numbered poses in `idle.png` first.
-For a matching blink pair, run `python3 "$tool" build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
+For a matching blink pair, run `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
 frame followed by the matching open frame. Illustrations can use `--smooth`
 to change scaling. Review `preview.gif` in the new folder (original on the
 left) and check `idle-review.json` for motion between adjacent poses, including
 the loop seam. Choose one installation mode after review.
 
-- **Add** with `python3 "$tool" install "$work/package" --mode add`. The new
+- **Add** with `cc-pets studio install "$work/package" --mode add`. The new
   name is the original name plus `-HD`. An existing destination stops installation.
-- **Replace** an installed external pet with `python3 "$tool" install "$work/package" --mode replace`.
+- **Replace** an installed external pet with `cc-pets studio install "$work/package" --mode replace`.
   The installer moves the entire original directory to `backup-*/<name>/` in this run
   before publishing the new version under the original name. It attempts to
   restore the backup if publication fails.

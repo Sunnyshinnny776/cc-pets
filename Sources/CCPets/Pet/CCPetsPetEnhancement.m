@@ -2,69 +2,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <ImageIO/ImageIO.h>
 
-static BOOL NumberInRange(id value, double low, double high) {
-    return [value isKindOfClass:NSNumber.class] &&
-        CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
-        [value doubleValue] >= low && [value doubleValue] <= high;
-}
-
-static BOOL IntegerInRange(id value, NSInteger low, NSInteger high) {
-    return NumberInRange(value, low, high) && [value doubleValue] == [value integerValue];
-}
-
-// 胸腹区按原图自上而下标定。仅允许固定的主体层，避免与旋转或摆动争用锚点。
-static BOOL ValidBreathing(NSDictionary *spec, NSArray *parts, NSUInteger count) {
-    if (!count || ![spec isKindOfClass:NSDictionary.class] ||
-        !IntegerInRange(spec[@"body"], 0, count-1)) return NO;
-    NSUInteger body = [spec[@"body"] unsignedIntegerValue];
-    if (parts ? ![parts[body][@"motion"] isEqual:@"static"] : body != 3) return NO;
-    NSArray *band = spec[@"chest"];
-    if (![band isKindOfClass:NSArray.class] || band.count != 2 ||
-        !NumberInRange(band[0], 0.05, 0.85) || !NumberInRange(band[1], 0.15, 0.95) ||
-        [band[1] doubleValue] - [band[0] doubleValue] < 0.1 - 1e-9) return NO;
-    NSArray *followers = spec[@"followers"] ?: @[];
-    if (![followers isKindOfClass:NSArray.class] || followers.count >= count) return NO;
-    NSMutableIndexSet *seen = [NSMutableIndexSet indexSetWithIndex:body];
-    for (NSDictionary *entry in followers) {
-        if (![entry isKindOfClass:NSDictionary.class] ||
-            !IntegerInRange(entry[@"layer"], 0, count-1) ||
-            !NumberInRange(entry[@"gain"], 0, 1) ||
-            !IntegerInRange(entry[@"delayMs"], 0, 350)) return NO;
-        NSUInteger layer = [entry[@"layer"] unsignedIntegerValue];
-        if ([seen containsIndex:layer]) return NO;
-        [seen addIndex:layer];
-    }
-    return YES;
-}
-
-// 只接受单个小写文件名。动画条带不能引用主图、图层或父目录。
-static BOOL ValidActionName(NSString *name) {
-    if (!name.length || name.length > 32 || [name hasPrefix:@"row-"] ||
-        [@[@"layers", @"spritesheet", @"preview", @"sizes"] containsObject:name]) return NO;
-    for (NSUInteger i = 0; i < name.length; i++) {
-        unichar ch = [name characterAtIndex:i];
-        if (ch >= 'a' && ch <= 'z') continue;
-        if (!i || (ch != '-' && (ch < '0' || ch > '9'))) return NO;
-    }
-    return YES;
-}
-
-static BOOL ValidParts(NSArray *parts) {
-    if (![parts isKindOfClass:NSArray.class] || !parts.count || parts.count > 8) return NO;
-    for (NSDictionary *part in parts) {
-        if (![part isKindOfClass:NSDictionary.class]) return NO;
-        NSArray *anchor = part[@"anchor"];
-        if (![anchor isKindOfClass:NSArray.class] || anchor.count != 2 ||
-            !NumberInRange(anchor[0], 0, 1) || !NumberInRange(anchor[1], 0, 1)) return NO;
-        NSString *motion = part[@"motion"];
-        if ([motion isEqual:@"static"]) continue;
-        if (![@[@"spin", @"sway", @"pulse"] containsObject:motion] ||
-            !IntegerInRange(part[@"periodMs"], 400, 60000)) return NO;
-        if ([motion isEqual:@"sway"] && !NumberInRange(part[@"degrees"], 1, 45)) return NO;
-        if ([motion isEqual:@"pulse"] && !NumberInRange(part[@"minOpacity"], 0, 1)) return NO;
-    }
-    return YES;
-}
+#import "CCPetsPetValidation.h"
 
 // Only hash sheets that actually have a sidecar. Bound reads on the main thread.
 static NSData *ReadFile(NSString *path, NSUInteger limit) {
@@ -155,12 +93,12 @@ static id DarkFurFrame(id image) {
     if (![entry isKindOfClass:NSDictionary.class]) return nil;
     NSNumber *weight = entry[@"weight"] ?: @1;
     NSNumber *cooldown = entry[@"cooldownSeconds"] ?: @0;
-    if (!IntegerInRange(weight, 1, 100) || !IntegerInRange(cooldown, 0, 3600)) return nil;
+    if (!CCPetsIntegerInRange(weight, 1, 100) || !CCPetsIntegerInRange(cooldown, 0, 3600)) return nil;
     NSArray *times = entry[@"durationsMs"];
     if (![times isKindOfClass:NSArray.class] || !times.count || times.count > 24) return nil;
     double total = 0;
     for (NSNumber *ms in times) {
-        if (!IntegerInRange(ms, 40, 5000)) return nil;
+        if (!CCPetsIntegerInRange(ms, 40, 5000)) return nil;
         total += ms.doubleValue;
     }
     NSData *encoded = [self verifiedStrip:path digest:entry[@"sha256"] count:times.count budget:remaining];
@@ -244,13 +182,13 @@ static id DarkFurFrame(id image) {
     if (!data) return nil;
     id config = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![config isKindOfClass:NSDictionary.class] ||
-        !IntegerInRange(config[@"version"], 1, 1) ||
-        !IntegerInRange(config[@"rows"], rows, rows) ||
+        !CCPetsIntegerInRange(config[@"version"], 1, 1) ||
+        !CCPetsIntegerInRange(config[@"rows"], rows, rows) ||
         ![@[@"pixel", @"smooth"] containsObject:config[@"sampling"]] ||
         ![config[@"sha256"] isKindOfClass:NSString.class]) return nil;
     NSDictionary *blink = config[@"blink"];
     if (blink && (![blink isKindOfClass:NSDictionary.class] ||
-        !IntegerInRange(blink[@"closed"], 0, 5) || !IntegerInRange(blink[@"open"], 0, 5) ||
+        !CCPetsIntegerInRange(blink[@"closed"], 0, 5) || !CCPetsIntegerInRange(blink[@"open"], 0, 5) ||
         [blink[@"closed"] isEqual:blink[@"open"]])) return nil;
 
     NSData *sheet = ReadFile(path, 64 * 1024 * 1024);
@@ -260,11 +198,11 @@ static id DarkFurFrame(id image) {
     result->_intervalScale = 1.0;
     NSDictionary *behavior = config[@"behavior"];
     if ([behavior isKindOfClass:NSDictionary.class]) {
-        if (NumberInRange(behavior[@"intervalScale"], 0.5, 3))
+        if (CCPetsNumberInRange(behavior[@"intervalScale"], 0.5, 3))
             result->_intervalScale = [behavior[@"intervalScale"] doubleValue];
         if ([@[@"none", @"hover", @"breathe", @"subtle", @"layered"] containsObject:behavior[@"motion"]])
             result->_motion = behavior[@"motion"];
-        if (IntegerInRange(behavior[@"idleFrame"], 0, 5))
+        if (CCPetsIntegerInRange(behavior[@"idleFrame"], 0, 5))
             result->_fixedIdleFrame = behavior[@"idleFrame"];
         result->_disableScan = behavior[@"scan"] == (__bridge id)kCFBooleanFalse;
         result->_disableTracking = behavior[@"track"] == (__bridge id)kCFBooleanFalse;
@@ -281,7 +219,7 @@ static id DarkFurFrame(id image) {
     NSUInteger remaining = 12000000;
     NSDictionary *layers = config[@"idleLayers"];
     if ([layers isKindOfClass:NSDictionary.class] && [layers[@"layout"] isEqual:@"parts-v1"] &&
-        ValidParts(layers[@"parts"])) {
+        CCPetsValidParts(layers[@"parts"])) {
         NSString *file = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"layers.png"];
         result->_idleLayers = [CCPetsClip framesAtPath:file digest:layers[@"sha256"] count:[layers[@"parts"] count]
             budget:&remaining filterCount:0];
@@ -293,7 +231,7 @@ static id DarkFurFrame(id image) {
             budget:&remaining filterCount:result.darkFurEdges ? 4 : 0];
     }
     if ([result.motion isEqual:@"layered"]) {
-        if (ValidBreathing(behavior[@"breathing"], result.parts, result.idleLayers.count))
+        if (CCPetsValidBreathing(behavior[@"breathing"], result.parts, result.idleLayers.count))
             result->_breathing = behavior[@"breathing"];
         else result->_motion = @"subtle";
     }
@@ -304,7 +242,7 @@ static id DarkFurFrame(id image) {
         NSMutableArray *names = [@[@"idle", @"sleep", @"wake", @"stretch"] mutableCopy];
         NSDictionary *entries = config[@"clips"];
         for (NSString *key in [entries.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-            if (ValidActionName(key) && ![aliases.allValues containsObject:key] &&
+            if (CCPetsValidActionName(key) && ![aliases.allValues containsObject:key] &&
                 ![names containsObject:key]) [names addObject:key];
         }
         NSMutableArray *actions = [NSMutableArray array];

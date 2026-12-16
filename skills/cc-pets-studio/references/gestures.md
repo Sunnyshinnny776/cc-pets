@@ -5,7 +5,7 @@
 示例为慵懒人形。使用主文档得到的绝对路径和新批次工作目录。在整个流程中保持同一个性格参数。
 
 ```sh
-python3 "$TOOL" plan "$SOURCE" "$WORK/plan" --kind humanoid --personality lazy --actions yawn stretch chin-rest head-tilt eye-rub
+cc-pets studio plan "$SOURCE" "$WORK/plan" --kind humanoid --personality lazy --actions yawn stretch chin-rest head-tilt eye-rub
 CLIPS="$WORK/plan/actions"
 ```
 
@@ -52,7 +52,7 @@ idle 是常态，standby 和 resume 是默认闲置 3 分钟后的休眠与恢�
 倍率越小动作越频繁。自定义间隔传 `--interval-scale 0.5` 至 `3`。清单中明确写出的权重和冷却优先于预设。切换性格时同步更新清单内权重，或去掉 weight 让 build 根据性格选择。基础动作间隔通常为 8 到 25 秒，另受闲置时长、系统省电和减弱动效设置影响。
 
 ```sh
-python3 "$TOOL" build "$SOURCE" "$WORK/package" --kind humanoid --personality lazy --clips "$CLIPS" --smooth
+cc-pets studio build "$SOURCE" "$WORK/package" --kind humanoid --personality lazy --clips "$CLIPS" --smooth
 ```
 
 缺少任何计划中的素材时先补图，或经用户选择移除该项再打包。查看每个动作的 GIF，特别检查手指、服饰和头发的遮挡。不要让第三方工具修改客户端代码来添加单个动作。

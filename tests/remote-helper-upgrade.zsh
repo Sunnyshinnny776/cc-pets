@@ -66,7 +66,7 @@ rc=0
 CC_PETS_STATE_DIR="$area/blocked-state" "$area/client-2" foreground > "$area/adapter.log" 2>&1 || rc=$?
 [[ $rc == 1 ]]
 grep -Fq 'blocked-state' "$area/adapter.log"
-python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == json.load(open(sys.argv[2]))' "$area/first.json" "$CC_PETS_HOME/bridge-remote.json"
+node -e 'const fs = require("node:fs"); const read = p => JSON.parse(fs.readFileSync(p, "utf8")); require("node:assert/strict").deepEqual(read(process.argv[1]), read(process.argv[2]))' "$area/first.json" "$CC_PETS_HOME/bridge-remote.json"
 if "$area/cc-pets-remote" slack configure </dev/null; then exit 1; fi
 # Same caller, different helper code identity: the real previously created ACL
 # must refuse silent reads. Restore the original helper to remove its items.

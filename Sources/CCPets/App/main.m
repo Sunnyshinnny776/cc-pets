@@ -17,6 +17,7 @@
 #import "CCPetsDoctor.h"
 #import "CCPetsOpenCommand.h"
 #import "CCPetsPetStore.h"
+#import "CCPetsStudioCLI.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsTerminalFocus.h"
 #import "CCPetsProfiles.h"
@@ -47,6 +48,11 @@ int main(int argc, const char *argv[]) {
             NSMutableArray<NSString *> *arguments = [NSMutableArray array];
             for (int index = 2; index < argc; index++) [arguments addObject:@(argv[index])];
             return CCPetsOpenMain(arguments);
+        }
+        if (argc > 1 && strcmp(argv[1], "studio") == 0) {
+            NSMutableArray *arguments = [NSMutableArray array];
+            for (int i = 2; i < argc; i++) [arguments addObject:@(argv[i])];
+            return CCPetsStudioMain(arguments);
         }
         if (argc > 1 && strcmp(argv[1], "pet") == 0) {
             NSMutableArray<NSString *> *arguments = [NSMutableArray array];

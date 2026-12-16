@@ -36,13 +36,13 @@ int main(int argc, const char **argv) {
         assert([update.installedVersion isEqual:@"1.1.0"]);
         [codex refresh];
         assert(codex.state == CCPetsStudioNewer && ![codex installBackingUpChanges:NO error:NULL]);
-        NSString *script = [update.directory stringByAppendingPathComponent:@"scripts/studio.py"];
+        NSString *script = [update.directory stringByAppendingPathComponent:@"references/gestures.md"];
         Write(@"local changes", script);
         assert(![update installBackingUpChanges:NO error:NULL]);
         assert(update.state == CCPetsStudioModified);
         assert(![update uninstallBackingUpChanges:NO error:NULL]);
         assert([update installBackingUpChanges:YES error:NULL]);
-        NSString *backup = [update.backupPath stringByAppendingPathComponent:@"scripts/studio.py"];
+        NSString *backup = [update.backupPath stringByAppendingPathComponent:@"references/gestures.md"];
         assert([[NSString stringWithContentsOfFile:backup encoding:NSUTF8StringEncoding error:NULL] isEqual:@"local changes"]);
         assert(update.state == CCPetsStudioCurrent);
         assert([update uninstallBackingUpChanges:NO error:NULL]);
