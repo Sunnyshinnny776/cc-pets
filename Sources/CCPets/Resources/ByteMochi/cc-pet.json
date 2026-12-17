@@ -1,7 +1,7 @@
 {
   "version": 1,
   "rows": 9,
-  "sha256": "ac42c840f84369f0c2cfa2fb5de7e473fc22a292462bfc6e0f0c0c3622048de7",
+  "sha256": "0e387d5cc00a234af2816601966b607fb503c67fa8b7ed4615eeca542a3fc684",
   "sampling": "smooth",
   "profile": "byte-mochi-v1",
   "behavior": {
@@ -39,7 +39,7 @@
       ]
     },
     "wake": {
-      "sha256": "33ba87de98a2621b5c799a9ce116ced8323a6765487e763e0b769c2cdd77f2d0",
+      "sha256": "416453cc1072e62c37dc0abaefb9e00c5bc680f2b5b3a790301c84dade8f0fe9",
       "durationsMs": [
         150,
         180,
@@ -88,7 +88,7 @@
       "cooldownSeconds": 25
     },
     "eye-rub": {
-      "sha256": "90dcbe9650326b9809c3c3cb4cc49957c501e881bf8eeee695d8add3c61344e8",
+      "sha256": "c0483c48830d10dd7623e26ad33453c5fd5c5c98cf3fc3afd3e1992417292c90",
       "durationsMs": [
         140,
         280,
