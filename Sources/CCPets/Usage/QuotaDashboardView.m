@@ -1,6 +1,7 @@
 #import "QuotaDashboardView+Private.h"
 #import "CCPetsPreferences.h"
 #import "CCPetsProfiles.h"
+#import <QuartzCore/QuartzCore.h>
 
 static NSString *const SummaryCarousel = @"summary";
 
@@ -115,7 +116,9 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
 }
 
 
-@implementation QuotaDashboardView
+@implementation QuotaDashboardView {
+    id _dashboardImage;
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _selectedProfileIDs = [NSMutableDictionary dictionary];
@@ -202,6 +205,91 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
     return QuotaLogicalHeightForProviderCount(shown);
 }
 
+// 窗口内带模糊投影的文字会让 Core Animation 为每次刷新建立大型临时纹理。
+// 在显示倍率下绘制透明位图，玻璃材质仍由父视图提供。离屏预览沿用 drawRect:。
+- (BOOL)wantsUpdateLayer { return self.wantsLayer; }
+- (void)updateLayer {
+    [self renderDashboardLayer:self.bounds];
+}
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    if (hidden && _dashboardImage) {
+        self.layer.contents = nil;
+        _dashboardImage = nil;
+    }
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    self.needsDisplay = YES;
+}
+- (void)renderDashboardLayer:(NSRect)damage {
+    if (self.hidden || NSIsEmptyRect(self.bounds)) return;
+    CGFloat scale = self.window.backingScaleFactor ?: 1;
+    size_t width = (size_t)ceil(NSWidth(self.bounds) * scale);
+    size_t height = (size_t)ceil(NSHeight(self.bounds) * scale);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(space);
+    if (!ctx) return;
+    CGImageRef previous = (__bridge CGImageRef)_dashboardImage;
+    if (previous && CGImageGetWidth(previous) == width && CGImageGetHeight(previous) == height &&
+        !NSEqualRects(damage, self.bounds)) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), previous);
+    } else {
+        damage = self.bounds;
+    }
+    CGContextScaleCTM(ctx, scale, scale);
+    CGContextClipToRect(ctx, damage);
+    CGContextClearRect(ctx, damage);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    [self drawDashboardInRect:damage];
+    [NSGraphicsContext restoreGraphicsState];
+    id image = CFBridgingRelease(CGBitmapContextCreateImage(ctx));
+    CGContextRelease(ctx);
+    if (!image) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.contentsScale = scale;
+    self.layer.contents = image;
+    _dashboardImage = image;
+    [CATransaction commit];
+}
+- (void)refreshDashboardArea:(NSRect)area {
+    if (self.hidden) return;
+    if (_dashboardImage && !self.needsDisplay) [self renderDashboardLayer:area];
+    else [self setNeedsDisplayInRect:area];
+}
+
+// 卡片中的用量预测跟随分钟变化。额度重置会影响显示顺序，跨过重置点仍要刷新整块。
+- (void)refreshClockAt:(NSTimeInterval)now {
+    NSTimeInterval previous = self.lastCardDrawAt;
+    if (floor(previous / 60) != floor(now / 60) || now < previous) {
+        self.needsDisplay = YES;
+        return;
+    }
+    for (NSDictionary *accounts in @[self.usageByProvider ?: @{}, self.profileUsages ?: @{}]) {
+        for (NSDictionary *usage in accounts.allValues) {
+            if (![usage isKindOfClass:NSDictionary.class]) continue;
+            for (id window in usage.allValues) {
+                if (![window isKindOfClass:NSDictionary.class]) continue;
+                NSNumber *reset = window[@"resets_at"];
+                if ([reset isKindOfClass:NSNumber.class] && reset.doubleValue > previous && reset.doubleValue <= now) {
+                    self.needsDisplay = YES;
+                    return;
+                }
+            }
+        }
+    }
+    if ([self.displayedAge isEqual:[self refreshAgeText]]) return;
+    [self refreshDashboardArea:NSIntegralRect(NSMakeRect(NSWidth(self.bounds) - 235 * QuotaScale,
+        NSHeight(self.bounds) - 52 * QuotaScale, 218 * QuotaScale, 34 * QuotaScale))];
+}
+- (void)invalidateMetricsRow {
+    CGFloat y = NSHeight(self.bounds) - 99 * QuotaScale;
+    [self refreshDashboardArea:NSIntegralRect(NSMakeRect(0, y, NSWidth(self.bounds), 28 * QuotaScale))];
+}
 - (void)refreshQuotaCardLayout {
     [self updateTrackingAreas];
     self.needsDisplay = YES;
@@ -335,12 +423,17 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
 
 - (void)advanceCarouselAnimation {
     if (self.animatingCarouselProvider.length == 0) return;
-    self.needsDisplay = YES;
     if (NSDate.date.timeIntervalSince1970 - self.carouselAnimationStartedAt >= 0.20) {
         self.animatingCarouselProvider = nil;
         self.animatingCardOrder = nil;
         [self refreshQuotaCardLayout];
         return;
+    }
+    // 轮播过程中顺序锁定，只重画滑动的卡片和左右箭头。
+    NSRect card = [self logicalCardRectForProvider:self.animatingCarouselProvider];
+    if (!NSIsEmptyRect(card)) {
+        [self refreshDashboardArea:NSIntegralRect(NSMakeRect(0, (NSMinY(card) - 4) * QuotaScale,
+            NSWidth(self.bounds), (NSHeight(card) + 8) * QuotaScale))];
     }
     [NSObject cancelPreviousPerformRequestsWithTarget:self
         selector:@selector(advanceCarouselAnimation) object:nil];

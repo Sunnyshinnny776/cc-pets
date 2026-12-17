@@ -31,14 +31,23 @@
 #import <sys/sysctl.h>
 #import <stdlib.h>
 
+// 同时识别原地改写和原子替换。nil 代表读取失败，调用方不得命中旧缓存。
+static inline NSArray *CCPetsFileRevision(NSString *path) {
+    struct stat info;
+    if (stat(path.fileSystemRepresentation, &info) != 0)
+        return errno == ENOENT ? @[] : nil;
+    return @[@(info.st_dev), @(info.st_ino), @(info.st_size),
+        @(info.st_mtimespec.tv_sec), @(info.st_mtimespec.tv_nsec)];
+}
+
 static const NSTimeInterval PendingApprovalTTL = 24 * 60 * 60;
 static const NSUInteger PendingApprovalLimit = 100;
 static const NSUInteger AgentSessionRecordLimit = 20;
 static const NSUInteger AgentSessionMenuLimit = 8;
 static const CGFloat PetApprovalBadgeSize = 17.0;
 static const CGFloat PetUpdateBadgeSize = 24.0;
-// CC Bridge：轮询间隔、"最近消息"的时间窗、菜单里最多列几条。
-static const NSTimeInterval BridgeRefreshInterval = 3.0;
+// 文件事件不可用时走原维护时钟，正常情况下每 30 秒重新核对一次。
+static const NSTimeInterval StateReconcileInterval = 30.0;
 static const NSTimeInterval BridgeRecentWindow = 30 * 60;
 static const NSUInteger BridgeMenuDeliveryLimit = 5;
 static const unsigned long long UpdateLogSizeLimit = 1024 * 1024;
@@ -240,6 +249,7 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 - (void)presentStalledRecord:(NSDictionary *)record;
 - (void)layoutApprovalBadge;
 - (void)refreshApprovalBadge;
+- (void)refreshApprovalBadgeIfChanged;
 - (NSArray<NSDictionary *> *)recentAgentSessionRecords;
 - (NSString *)terminalNameForTarget:(NSDictionary *)target;
 - (void)focusAgentSessionRecord:(NSMenuItem *)sender;
@@ -334,6 +344,7 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 // 额度面板、用量刷新与系统指标
 @interface AppDelegate (Quota)
 - (void)showQuotaDashboard;
+- (void)hideQuotaDashboard;
 - (void)positionQuotaDashboard;
 - (void)scheduleQuotaDashboardHide;
 - (void)hideQuotaDashboardIfNeeded;
@@ -360,6 +371,7 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 - (void)startAgentEventReader;
 - (void)ensureAgentEventReader:(id)sender;
 - (void)refreshClientLifecycle:(id)sender;
+- (void)maintainClientLifecycle:(NSTimer *)timer;
 @end
 
 // 说话气泡与碎碎念

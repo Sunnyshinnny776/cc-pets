@@ -300,12 +300,8 @@
     if (!self.providerActivityAt) self.providerActivityAt = [NSMutableDictionary dictionary];
     self.providerActivityAt[provider] = @(self.lastStatusTimestamp);
     [self updateQuotaLiveState];
-    // 额外 Home 没有共用默认配置的文件监听；Hook 事件是最准确的变更信号。按 15 秒合并，
-    // 既让隐藏卡片及时更新，也避免工具密集执行时反复全量聚合。
-    if ([record[@"profileId"] isKindOfClass:NSString.class] &&
-        self.lastStatusTimestamp - self.lastUsageRefreshAt >= 15.0) {
-        [self refreshUsage:nil];
-    }
+    if ([record[@"profileId"] isKindOfClass:NSString.class])
+        [self.usageMonitor refreshAfterActivityForProfile:record[@"profileId"]];
     if (self.hasAgentStatus && [identity isEqualToString:self.lastStatusIdentity] &&
         [self isTrailingRecord:record afterState:self.lastStatusState]) return;
 
@@ -455,6 +451,7 @@
 // 桌面会话按应用实例判断；未经过包装器的终端退回活跃度宽限。
 // 只能用精确的账号 + tty 判断某个包装器是否已退出，不能用整个 provider 排除其他会话。
 - (BOOL)isAgentSessionRecordLive:(NSDictionary *)record {
+    if ([self.lifecycleLiveRecords containsObject:record]) return YES;
     if ([record[@"event"] isEqual:@"SessionEnd"]) return NO;
     NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class]
         ? record[@"terminal"] : nil;
@@ -485,6 +482,8 @@
         if (![self isAgentSessionRecordLive:self.agentSessionRecords[key]]) {
             [self.agentSessionRecords removeObjectForKey:key];
             [self notePetCardChanged];
+        } else {
+            [self.lifecycleLiveRecords addObject:self.agentSessionRecords[key]];
         }
     }
 }
@@ -556,7 +555,7 @@
 // 才不会打架。判据是"该会话的最后一条事件是审批"——审批一旦被处理，后续事件会
 // 把这条记录顶掉，会话自然退出这个集合，不需要额外的解除信号。
 - (NSArray<NSDictionary *> *)pendingApprovalSessionRecords {
-    [self pruneOfflineAgentSessionRecords];
+    if (!self.lifecycleLiveRecords) [self pruneOfflineAgentSessionRecords];
     NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
     for (NSDictionary *record in self.agentSessionRecords.allValues) {
         if ([self isApprovalSessionRecord:record]) [pending addObject:record];
@@ -579,7 +578,7 @@
         [self.stallNotifiedSessionKeys removeAllObjects];
         return;
     }
-    [self pruneOfflineAgentSessionRecords];
+    if (!self.lifecycleLiveRecords) [self pruneOfflineAgentSessionRecords];
     if (!self.stallNotifiedSessionKeys) self.stallNotifiedSessionKeys = [NSMutableSet set];
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     BOOL shouldNotify = [NSUserDefaults.standardUserDefaults boolForKey:NotificationStallKey];
@@ -647,6 +646,18 @@
         6 + NSMaxX(icon) - PetApprovalBadgeSize + 4,
         6 + NSMinY(icon) - 4,
         PetApprovalBadgeSize, PetApprovalBadgeSize);
+}
+- (void)refreshApprovalBadgeIfChanged {
+    CCPetsApprovalBadgeView *badge = (CCPetsApprovalBadgeView *)self.approvalBadgeView;
+    if (!badge) return;
+    NSUInteger count = 0;
+    for (NSDictionary *record in self.agentSessionRecords.allValues) {
+        if ([self isApprovalSessionRecord:record]) count++;
+    }
+    if (badge.count == count) return;
+    badge.count = count;
+    [self layoutApprovalBadge];
+    [self notePetCardChanged];
 }
 - (void)refreshApprovalBadge {
     // 收起状态卡（hideAgentStatus）也走这里，名片要跟着回到待机，放在角标判空之前。

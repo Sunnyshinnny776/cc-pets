@@ -41,6 +41,8 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName);
 - (NSArray<NSString *> *)orderedQuotaProviderKeys;
 - (CGFloat)logicalHeight;
 - (void)refreshQuotaCardLayout;
+- (void)invalidateMetricsRow;
+- (void)refreshClockAt:(NSTimeInterval)now;
 @property NSTimeInterval lastUpdatedAt;
 @property BOOL systemCPUEnabled;
 @property BOOL systemTemperatureEnabled;

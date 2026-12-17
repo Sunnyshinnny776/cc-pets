@@ -19,9 +19,88 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
     dev_t device = info.kp_eproc.e_tdev;
     if (device == NODEV) return NO;
     if (recordedTTY.length == 0) return YES;
-    const char *current = devname(device, S_IFCHR);
-    if (!current) return NO;
-    return [recordedTTY isEqualToString:@(current).lastPathComponent];
+    // 包装器已经记录了设备名。反向查 devname 会为每个客户端遍历 /dev。
+    if ([recordedTTY containsString:@"/"] || recordedTTY.length > NAME_MAX) return NO;
+    struct stat terminal;
+    NSString *path = [@"/dev/" stringByAppendingString:recordedTTY];
+    return lstat(path.fileSystemRepresentation, &terminal) == 0 &&
+        S_ISCHR(terminal.st_mode) && terminal.st_rdev == device;
+}
+
+// 目录写入表示包装器上线；exec 后不再有包装器清理文件，退出要直接监听进程。
+// 所有回调在主队列串行执行，不跨线程传递会话快照。
+@interface CCPetsClientMonitor : NSObject
+@property(nonatomic, weak) AppDelegate *owner;
+@property(nonatomic) dispatch_source_t directory;
+@property(nonatomic) NSMutableDictionary<NSString *, dispatch_source_t> *exits;
+@property(nonatomic) NSTimeInterval reconcileAt;
+@property(nonatomic) BOOL scheduled;
+@end
+
+@implementation CCPetsClientMonitor
+- (void)scheduleRefresh {
+    if (self.scheduled) return;
+    self.scheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        weakSelf.scheduled = NO;
+        [weakSelf.owner refreshClientLifecycle:nil];
+    });
+}
+- (void)watchDirectory:(NSString *)path {
+    if (_directory) return;
+    int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    unsigned long invalid = DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE;
+    _directory = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
+        DISPATCH_VNODE_WRITE | invalid, dispatch_get_main_queue());
+    if (!_directory) { close(fd); return; }
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(_directory, ^{
+        dispatch_source_t source = weakSelf.directory;
+        if (!source) return;
+        if (dispatch_source_get_data(source) & invalid) {
+            dispatch_source_cancel(source);
+            weakSelf.directory = nil;
+        }
+        [weakSelf scheduleRefresh];
+    });
+    dispatch_source_set_cancel_handler(_directory, ^{ close(fd); });
+    dispatch_resume(_directory);
+}
+- (void)watchExits:(NSDictionary *)registrations {
+    if (!_exits) _exits = [NSMutableDictionary dictionary];
+    for (NSString *entry in _exits.allKeys) {
+        if (registrations[entry]) continue;
+        dispatch_source_cancel(_exits[entry]);
+        [_exits removeObjectForKey:entry];
+    }
+    for (NSString *entry in registrations) {
+        if (_exits[entry]) continue;
+        dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC,
+            entry.intValue, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+        if (!source) continue;
+        _exits[entry] = source;
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(source, ^{
+            dispatch_source_t ended = weakSelf.exits[entry];
+            if (!ended) return;
+            dispatch_source_cancel(ended);
+            [weakSelf.exits removeObjectForKey:entry];
+            [weakSelf scheduleRefresh];
+        });
+        dispatch_resume(source);
+    }
+}
+- (void)dealloc {
+    if (_directory) dispatch_source_cancel(_directory);
+    for (dispatch_source_t source in _exits.allValues) dispatch_source_cancel(source);
+}
+@end
+
+static NSString *ClientDirectory(void) {
+    NSString *name = [NSString stringWithFormat:@"cc-pets-%u-clients", getuid()];
+    return [PetStateDirectory() stringByAppendingPathComponent:name];
 }
 
 @implementation AppDelegate (AgentEvents)
@@ -213,17 +292,49 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
 - (void)ensureAgentEventReader:(id)sender {
     if (!self.agentEventSource) [self startAgentEventReader];
 }
+static NSDictionary *ClientRegistration(NSString *path, NSDictionary *cached) {
+    NSArray *revision = CCPetsFileRevision(path);
+    if (revision.count && [revision isEqual:cached[@"revision"]]) return cached;
+    NSString *contents = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSString *> *lines = [contents componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    return @{@"revision": contents ? (revision ?: @[]) : @[],
+        @"label": [lines.firstObject stringByTrimmingCharactersInSet:spaces] ?: @"",
+        @"tty": lines.count > 1 ? [lines[1] stringByTrimmingCharactersInSet:spaces] : @"",
+        @"profile": lines.count > 2 ? NormalizedAgentProfileID(lines[2]) : @""};
+}
+- (BOOL)clientSnapshotNeedsRefresh {
+    if (NSProcessInfo.processInfo.systemUptime >= self.clientMonitor.reconcileAt) return YES;
+    NSString *directory = ClientDirectory();
+    if (!self.clientMonitor.directory && [NSFileManager.defaultManager fileExistsAtPath:directory]) return YES;
+    // 关闭终端未必退出进程，原地改写也未必改变目录。保留廉价的断开和版本检查。
+    for (NSString *entry in self.clientRegistrations) {
+        NSDictionary *registration = self.clientRegistrations[entry];
+        if (!ClientProcessAlive(entry.intValue, registration[@"tty"]) ||
+            ![CCPetsFileRevision([directory stringByAppendingPathComponent:entry])
+                isEqual:registration[@"revision"]]) return YES;
+    }
+    return NO;
+}
+- (void)maintainClientLifecycle:(NSTimer *)timer {
+    [self refreshBridgeState:timer];
+    if ([self clientSnapshotNeedsRefresh]) [self refreshClientLifecycle:timer];
+    else [self maintainSessionState];
+}
 - (void)refreshClientLifecycle:(id)sender {
-    [self considerIdleSpeech];
-    [self prunePendingApprovalRecords];
-    NSString *clientName = [NSString stringWithFormat:@"cc-pets-%u-clients", getuid()];
-    NSString *clientDirectory = [PetStateDirectory() stringByAppendingPathComponent:clientName];
+    NSString *clientDirectory = ClientDirectory();
+    if (!self.clientMonitor) {
+        self.clientMonitor = [CCPetsClientMonitor new];
+        self.clientMonitor.owner = self;
+    }
+    [self.clientMonitor watchDirectory:clientDirectory];
     NSArray<NSString *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:clientDirectory error:nil] ?: @[];
     NSInteger liveClients = 0;
     NSMutableSet<NSString *> *providers = [NSMutableSet set];
     NSMutableSet<NSString *> *profileIDs = [NSMutableSet set];
     NSMutableSet<NSString *> *unscopedProviders = [NSMutableSet set];
     NSMutableSet<NSString *> *sessionKeys = [NSMutableSet set];
+    NSMutableDictionary *registrations = [NSMutableDictionary dictionaryWithCapacity:entries.count];
     BOOL unlabeled = NO;
     for (NSString *entry in entries) {
         pid_t pid = (pid_t)entry.intValue;
@@ -231,19 +342,14 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
         // 包装脚本依次写 provider、TTY、profileId。旧版只有前两行，1.0.2 及更早
         // 只 touch 出空文件；升级后仍在运行的老客户端按缺失层级逐级回退，避免
         // “身份不明”，只要还有一个就不清场，避免把仍然活着的会话误判成已退出。
-        NSString *contents = [NSString stringWithContentsOfFile:path
-            encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        NSArray<NSString *> *lines = [contents componentsSeparatedByCharactersInSet:
-            NSCharacterSet.newlineCharacterSet];
-        NSString *label = [lines.firstObject
-            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString *tty = lines.count > 1 ? [lines[1]
-            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
-        NSString *profileID = lines.count > 2 ? NormalizedAgentProfileID(lines[2]) : @"";
+        NSDictionary *registration = ClientRegistration(path, self.clientRegistrations[entry]);
+        NSString *label = registration[@"label"], *tty = registration[@"tty"];
+        NSString *profileID = registration[@"profile"];
         if (!ClientProcessAlive(pid, tty)) {
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             continue;
         }
+        registrations[entry] = registration;
         liveClients += 1;
         if (label.length > 0 && label.length <= 32) {
             [providers addObject:label];
@@ -259,6 +365,10 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
     // 因此某一家的 pid 文件一旦从有变无，立刻丢掉它的活跃度记录；从来没有过 pid 文件
     // 的（直接启动）不受影响，继续走宽限。
     NSSet<NSString *> *previousProviders = self.liveClientProviders;
+    if (![registrations isEqual:self.clientRegistrations]) self.bridgeReconcileAt = 0;
+    self.clientRegistrations = registrations;
+    [self.clientMonitor watchExits:registrations];
+    self.clientMonitor.reconcileAt = NSProcessInfo.processInfo.systemUptime + StateReconcileInterval;
     self.liveClientCount = liveClients;
     self.liveClientProviders = providers;
     self.liveClientProfileIDs = profileIDs;
@@ -277,21 +387,31 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
     }
     self.liveAgentSessionKeys = sessionKeys;
     self.hasUnlabeledClient = unlabeled;
-    [self pruneOfflineAgentSessionRecords];
     for (NSString *provider in previousProviders) {
         if (![providers containsObject:provider]) {
             [self.providerActivityAt removeObjectForKey:provider];
         }
     }
+    [self maintainSessionState];
+}
+- (void)maintainSessionState {
+    [self considerIdleSpeech];
+    [self prunePendingApprovalRecords];
+    // 即使没有文件事件，审批、离线宽限和卡住提醒也要按原时限判断。
+    if (self.agentSessionRecords.count) {
+        self.lifecycleLiveRecords = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+        [self pruneOfflineAgentSessionRecords];
+    }
     [self updateQuotaLiveState];
     [self refreshDetectedProviders];
     [self hideAgentStatusIfClientGone];
     [self checkStalledAgentSessions];
-    [self refreshApprovalBadge];
+    [self refreshApprovalBadgeIfChanged];
+    self.lifecycleLiveRecords = nil;
     // 启动模式在应用生命周期内保持不变。手动启动的桌宠即使后来检测到
     // Codex/Claude 客户端，也不应被转成 CLI 托管模式并随客户端退出。
     // 桌面端不创建 CLI pid 文件；只要桌面应用仍运行，就不能随最后一个终端退出。
-    if (liveClients == 0 && self.managedByCLI && !CodexDesktopApplicationIsRunning() &&
+    if (self.liveClientCount == 0 && self.managedByCLI && !CodexDesktopApplicationIsRunning() &&
         !AntigravityDesktopApplicationIsRunning()) [NSApp terminate:nil];
 }
 @end

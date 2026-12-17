@@ -1614,6 +1614,30 @@ grep -q "CCPetsOpenWindowNotificationName" "${PET_SRC[CCPetsAppDelegate.m]:?}"
 # doctor 牵涉的模块太多，按全部源码（去掉 main.m）编进 harness。
 DOCTOR_SECTIONS_SOURCES=("${PET_SOURCE_DIR}"/**/*.(m|c)(N))
 DOCTOR_SECTIONS_SOURCES=("${(@)DOCTOR_SECTIONS_SOURCES:#*/main.m}")
+IDLE_UI_TMP="$(mktemp -d /tmp/cc-pets-idle-test.XXXXXX)"
+mkdir -p "${IDLE_UI_TMP}/home/.codex"
+for mode in idle sheet; do
+  "${PROJECT_DIR}/.build/release/cc-pets" --decode-pet-preview 9 144 "$mode" \
+    < "${BUILTIN_PET_SRC}/spritesheet.webp" > "${IDLE_UI_TMP}/$mode.rgba"
+done
+node - "${IDLE_UI_TMP}" <<'NODE'
+const fs = require("node:fs")
+const assert = require("node:assert/strict")
+const row = fs.readFileSync(process.argv[2] + "/idle.rgba")
+const sheet = fs.readFileSync(process.argv[2] + "/sheet.rgba")
+assert.equal(row.length, 133 * 8 * 144 * 4)
+assert.equal(sheet.length, row.length * 9)
+assert.ok(row.some(value => value !== 0))
+assert.deepEqual(row, sheet.subarray(0, row.length))
+NODE
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -DCC_PETS_VERSION="\"0.0.0-test\"" \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
+  "${DOCTOR_SECTIONS_SOURCES[@]}" "${PROJECT_DIR}/tests/idle-lifecycle-harness.m" \
+  -o "${IDLE_UI_TMP}/idle-test"
+HOME="${IDLE_UI_TMP}/home" CC_PETS_STATE_DIR="${IDLE_UI_TMP}" CC_PETS_HOME="${IDLE_UI_TMP}/bridge" \
+  PATH=/usr/bin:/bin "${IDLE_UI_TMP}/idle-test" "${BUILTIN_PET_SRC}/spritesheet.webp"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
@@ -1920,7 +1944,7 @@ print "额度面板相对时间自刷新与状态配色测试通过"
 QUOTA_ONLINE_TMP="$(mktemp -d /tmp/cc-pets-quota-online-test.XXXXXX)"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
-  -framework Cocoa \
+  -framework Cocoa -framework QuartzCore \
   "${USAGE_MODE_SOURCES[@]}" \
   "${PET_SOURCE_DIR}"/**/QuotaDashboardView(|+*).m \
   "${PET_SRC[CCPetsNormalizedUsage.m]:?}" \
@@ -1933,7 +1957,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
 "${QUOTA_ONLINE_TMP}/quota-online-test"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
-  -framework Cocoa \
+  -framework Cocoa -framework QuartzCore \
   "${USAGE_MODE_SOURCES[@]}" \
   "${PET_SOURCE_DIR}"/**/QuotaDashboardView(|+*).m \
   "${PET_SRC[CCPetsNormalizedUsage.m]:?}" \
@@ -2100,11 +2124,11 @@ OPEN_LOG="${WRAPPER_TMP}/open.log" PATH="${WRAPPER_TMP}/bin:${PATH}" \
 grep -Fq "${WRAPPER_TMP}/Applications/CC Pets.app" "${WRAPPER_TMP}/open.log"
 print "CLI 优先启动已安装应用测试通过"
 
-if grep -q 'liveClients > 0.*managedByCLI = YES' "${PET_SOURCES[@]}"; then
+if grep -Eq '(liveClients|self\.liveClientCount) > 0.*managedByCLI = YES' "${PET_SOURCES[@]}"; then
   print -u2 "手动启动的桌宠仍可能被客户端切换为 CLI 托管模式"
   exit 1
 fi
-grep -q 'liveClients == 0 && self.managedByCLI' "${PET_SOURCES[@]}"
+grep -Fq 'self.liveClientCount == 0 && self.managedByCLI' "${PET_SOURCES[@]}"
 print "桌宠启动模式不会被后续客户端改变测试通过"
 
 # ---- 客户端退出后状态气泡清场 ----
