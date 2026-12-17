@@ -1,5 +1,6 @@
 #import "CCPetsUsage+Internal.h"
 #import "CCPetsPaths.h"
+#import <sys/stat.h>
 
 // 一份额度都没拿到时也照样统计 Token：Token 是本机数出来的，不该因为官方额度缺失就空着。
 //
@@ -27,27 +28,31 @@ static NSDictionary *UsageByAddingTokenTotals(NSDictionary *usage, NSURL *sessio
     NSTimeInterval earliest = buildsArchive ? previousMonthStart
         : (apiMode ? fmin(monthStart, rollingFloor) : rollingFloor);
     NSArray<NSURL *> *urls = TokenAggregationURLs(sessionsURL, earliest, pinnedURLs);
+    BOOL incomplete = NO;
+    NSArray *summaries = CodexTokenSummaries(urls, cache, &incomplete);
+    // 单个文件失败时仅该文件复用上次可信摘要。其他会话和时间窗口仍正常推进。
+    // 即使失败持续多轮，也不能把缺失数据永久写入上月归档。
     NSDictionary *five = [usage[@"fiveHour"] isKindOfClass:NSDictionary.class]
         ? usage[@"fiveHour"] : nil;
     NSDictionary *week = [usage[@"week"] isKindOfClass:NSDictionary.class] ? usage[@"week"] : nil;
-    NSDictionary *fiveTokens = TokenTotalsForQuota(five, FiveHourWindowMinutes, urls, cache);
-    NSDictionary *weekTokens = TokenTotalsForQuota(week, SevenDayWindowMinutes, urls, cache);
+    NSDictionary *fiveTokens = TokenTotalsForQuota(five, FiveHourWindowMinutes, summaries);
+    NSDictionary *weekTokens = TokenTotalsForQuota(week, SevenDayWindowMinutes, summaries);
     NSTimeInterval todayStart = 0, rollingWeekStart = 0, rollingEnd = 0;
     RollingTokenWindows(&todayStart, &rollingWeekStart, &rollingEnd);
-    NSDictionary *todayTokens = TokenTotalsInWindow(todayStart, rollingEnd, urls, cache);
-    NSDictionary *recentTokens = TokenTotalsInWindow(rollingWeekStart, rollingEnd, urls, cache);
+    NSDictionary *todayTokens = TokenTotalsInWindow(todayStart, rollingEnd, summaries);
+    NSDictionary *recentTokens = TokenTotalsInWindow(rollingWeekStart, rollingEnd, summaries);
     // 订阅视图不看月度数据，连算都不必算：会话列表本来就只回溯 8 天，月窗口只会得到
     // 一段被截断的假数据，而代价是每次刷新多遍历一遍全部会话。
     BOOL hasDailySchema = NO;
     // 曲线铺满整个自然月：末尾这些还没到的日子是货真价实的 0，读者能一眼看出月份过了多少。
     NSArray *monthDaily = apiMode
-        ? CodexDailyTokenSeries(monthStart, monthCurveEnd, urls, cache, &hasDailySchema) : @[];
+        ? CodexDailyTokenSeries(monthStart, monthCurveEnd, summaries, &hasDailySchema) : @[];
     NSDictionary *monthTokens = hasDailySchema ? SummedDailyTokenSeries(monthDaily) : nil;
     NSDictionary *monthComparable = hasDailySchema
         ? SummedDailyTokenSeriesInRange(monthDaily, monthStart, monthComparableEnd) : nil;
-    if (buildsArchive) {
+    if (buildsArchive && !incomplete) {
         NSArray *previousDaily = CodexDailyTokenSeries(previousMonthStart, monthStart,
-            urls, cache, NULL);
+            summaries, NULL);
         archive[previousMonthKey] = @{ @"daily": previousDaily,
             @"totals": SummedDailyTokenSeries(previousDaily) };
         archivedDaily = previousDaily;
@@ -55,19 +60,7 @@ static NSDictionary *UsageByAddingTokenTotals(NSDictionary *usage, NSURL *sessio
     }
     NSDictionary *previousMonthTokens = archivedDaily
         ? SummedDailyTokenSeriesInRange(archivedDaily, previousMonthStart, previousMonthEnd) : nil;
-    NSMutableSet<NSString *> *liveWindowKeys = [NSMutableSet setWithArray:@[
-        PartialTokenKey(todayStart, rollingEnd), PartialTokenKey(rollingWeekStart, rollingEnd)]];
-    NSArray<NSDictionary *> *windows = @[
-        @{@"quota": five ?: @{}, @"minutes": @(FiveHourWindowMinutes)},
-        @{@"quota": week ?: @{}, @"minutes": @(SevenDayWindowMinutes)}];
-    for (NSDictionary *window in windows) {
-        NSTimeInterval start = 0;
-        NSTimeInterval end = 0;
-        if (TokenWindowOrFallback(window[@"quota"], [window[@"minutes"] doubleValue], &start, &end)) {
-            [liveWindowKeys addObject:PartialTokenKey(start, end)];
-        }
-    }
-    PruneTokenCache(cache, urls, liveWindowKeys);
+    PruneTokenCache(cache, urls);
     NSMutableDictionary *result = [usage mutableCopy];
     result[@"tokenUsage"] = @{
         @"fiveHour": fiveTokens ?: NSNull.null,
@@ -87,6 +80,11 @@ static NSDictionary *UsageByAddingTokenTotals(NSDictionary *usage, NSURL *sessio
         @"previousMonthComparableEndsAt": @(previousMonthEnd),
         @"source": @"local"
     };
+    if (incomplete) {
+        NSMutableDictionary *tokens = [result[@"tokenUsage"] mutableCopy];
+        tokens[@"incomplete"] = @YES;
+        result[@"tokenUsage"] = tokens;
+    }
     return result;
 }
 
@@ -123,6 +121,8 @@ NSString *TokenWindowIdentity(NSDictionary *usage) {
 }
 
 @interface CodexUsageReader ()
+@property ino_t sessionInode;
+@property dev_t sessionDevice;
 @property NSMutableDictionary *tokenSummaryCache;
 @property NSString *tokenSummaryCachePath;
 @property NSTimeInterval tokenCacheSavedAt;
@@ -188,6 +188,11 @@ NSString *TokenWindowIdentity(NSDictionary *usage) {
     }
     [self persistTokenSummaryCacheThrottled:YES];
     id tokens = result[@"tokenUsage"];
+    if ([tokens[@"incomplete"] boolValue] != [self.tokenUsage[@"incomplete"] boolValue]) {
+        NSLog(@"%@", [tokens[@"incomplete"] boolValue]
+            ? @"Codex token totals are partial. Unreadable sessions will be retried."
+            : @"Codex token totals are complete again.");
+    }
     self.tokenUsage = [tokens isKindOfClass:NSDictionary.class] ? tokens : nil;
     self.tokenWindowIdentity = identity;
     self.tokenComputedAt = now;
@@ -234,7 +239,7 @@ static const NSUInteger MaximumPinnedSessions = 8;
 - (void)selectSessionURL:(NSURL *)url {
     self.sessionURL = url;
     self.offset = 0;
-    [self.partialLine setLength:0];
+    self.partialLine = [NSMutableData data];
     if (!url) {
         self.usage = nil;
         return;
@@ -242,6 +247,13 @@ static const NSUInteger MaximumPinnedSessions = 8;
     [self notePinnedSessionURL:url];
     NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
     if (!handle) return;
+    struct stat info;
+    if (fstat(handle.fileDescriptor, &info) != 0) {
+        [handle closeFile];
+        return;
+    }
+    self.sessionInode = info.st_ino;
+    self.sessionDevice = info.st_dev;
     unsigned long long size = [handle seekToEndOfFile];
     unsigned long long start = size > 2 * 1024 * 1024 ? size - 2 * 1024 * 1024 : 0;
     [handle seekToFileOffset:start];
@@ -272,24 +284,10 @@ static const NSUInteger MaximumPinnedSessions = 8;
     }
 }
 - (void)consumeIncrementalData:(NSData *)data {
-    if (data.length == 0) return;
-    [self.partialLine appendData:data];
-    const uint8_t *bytes = self.partialLine.bytes;
-    NSUInteger lineStart = 0;
-    for (NSUInteger index = 0; index < self.partialLine.length; index++) {
-        if (bytes[index] != '\n') continue;
-        NSData *line = [self.partialLine subdataWithRange:NSMakeRange(lineStart, index - lineStart)];
+    self.partialLine = ConsumeUsageChunk(data, self.partialLine, ^(NSData *line) {
         [self noteExhaustion:ExhaustionTimestampFromLine(line)];
-        NSDictionary *newUsage = UsageFromCodexLine(line);
-        self.usage = NewerUsageSnapshot(self.usage, newUsage);
-        lineStart = index + 1;
-    }
-    if (lineStart > 0) {
-        NSData *remainder = [self.partialLine subdataWithRange:
-            NSMakeRange(lineStart, self.partialLine.length - lineStart)];
-        self.partialLine = [remainder mutableCopy];
-    }
-    if (self.partialLine.length > 2 * 1024 * 1024) [self.partialLine setLength:0];
+        self.usage = NewerUsageSnapshot(self.usage, UsageFromCodexLine(line));
+    }) ?: [NSMutableData data];
 }
 - (NSDictionary *)refresh {
     return [self refreshDiscovering:YES];
@@ -319,7 +317,12 @@ static const NSUInteger MaximumPinnedSessions = 8;
         return self.usage;
     }
     unsigned long long size = [handle seekToEndOfFile];
-    if (size < self.offset) {
+    struct stat info;
+    if (fstat(handle.fileDescriptor, &info) != 0) {
+        [handle closeFile];
+        return self.usage;
+    }
+    if (size < self.offset || info.st_ino != self.sessionInode || info.st_dev != self.sessionDevice) {
         [handle closeFile];
         [self selectSessionURL:self.sessionURL];
         return self.usage;
@@ -327,9 +330,14 @@ static const NSUInteger MaximumPinnedSessions = 8;
     if (size > self.offset) {
         unsigned long long start = self.offset;
         [handle seekToFileOffset:start];
-        NSData *newData = [handle readDataToEndOfFile];
-        self.offset = start + newData.length;
-        [self consumeIncrementalData:newData];
+        while (self.offset < size) {
+            @autoreleasepool {
+                NSData *chunk = [handle readDataUpToLength:MIN(size - self.offset, UsageChunkSize) error:nil];
+                if (!chunk.length) break;
+                [self consumeIncrementalData:chunk];
+                self.offset += chunk.length;
+            }
+        }
     }
     [handle closeFile];
     self.usage = [self usageWithTokenTotals:self.usage];

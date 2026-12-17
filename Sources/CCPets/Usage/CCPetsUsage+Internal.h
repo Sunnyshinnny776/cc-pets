@@ -57,8 +57,15 @@ NSData *SessionTailData(NSURL *url);
 NSDictionary *LatestQuotaInRecentSessions(NSURL *sessionsURL, NSURL *skipURL);
 
 // Token 窗口聚合、摘要缓存与月度归档（CCPetsUsage+TokenTotals.m）
-unsigned long long EnumerateUsageLines(NSFileHandle *handle, BOOL includeTail,
-    void (^consume)(NSData *line));
+static const NSUInteger UsageChunkSize = 256 * 1024;
+NSMutableData *ConsumeUsageChunk(NSData *chunk, NSMutableData *pending, void (^consume)(NSData *line));
+// 只在完整读完 limit 字节后返回 YES。尾行不完整时 consumed 不包含该行。
+BOOL ReadUsageLines(NSFileHandle *handle, unsigned long long limit, BOOL includeTail,
+    void (^consume)(NSData *line), unsigned long long *consumed);
+BOOL ReadUsageLinesWithTail(NSFileHandle *handle, unsigned long long limit,
+    void (^consume)(NSData *line), unsigned long long *consumed, NSData **tail);
+NSData *UsageSessionAnchor(int fd, off_t size);
+NSData *UsageRecordDigest(NSData *records);
 BOOL IsPseudoModelName(NSString *model);
 NSDictionary *CodexBackgroundModelDays(NSString *home, NSTimeInterval start, NSTimeInterval end);
 NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache,
@@ -68,18 +75,18 @@ BOOL TokenWindowOrFallback(NSDictionary *quota, double fallbackMinutes,
 void RollingTokenWindows(NSTimeInterval *todayStart, NSTimeInterval *weekStart,
     NSTimeInterval *end);
 NSDictionary *CalendarMonthWindows(NSTimeInterval alignedEnd);
-NSString *PartialTokenKey(NSTimeInterval start, NSTimeInterval end);
+NSArray<NSDictionary *> *CodexTokenSummaries(NSArray<NSURL *> *urls, NSMutableDictionary *cache,
+    BOOL *incomplete);
 NSDictionary *TokenTotalsInWindow(NSTimeInterval start, NSTimeInterval end,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache);
+    NSArray<NSDictionary *> *summaries);
 NSDictionary *TokenTotalsForQuota(NSDictionary *quota, double fallbackMinutes,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache);
+    NSArray<NSDictionary *> *summaries);
 NSArray<NSDictionary *> *CodexDailyTokenSeries(NSTimeInterval start, NSTimeInterval end,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache, BOOL *outHasTokenSchema);
+    NSArray<NSDictionary *> *summaries, BOOL *outHasTokenSchema);
 NSDictionary *SummedDailyTokenSeries(NSArray<NSDictionary *> *series);
 NSDictionary *SummedDailyTokenSeriesInRange(NSArray<NSDictionary *> *series,
     NSTimeInterval start, NSTimeInterval end);
-void PruneTokenCache(NSMutableDictionary *cache, NSArray<NSURL *> *urls,
-    NSSet<NSString *> *liveWindowKeys);
+void PruneTokenCache(NSMutableDictionary *cache, NSArray<NSURL *> *urls);
 NSMutableDictionary *LoadTokenSummaryCache(NSString *path);
 NSMutableDictionary *LoadMonthlyUsageArchive(NSString *path);
 void MakeCachedRecordsMutable(NSMutableDictionary *cache);
@@ -94,6 +101,6 @@ NSArray<NSString *> *ClaudeModelNames(NSDictionary *cache);
 void PruneClaudeRecordCache(NSMutableDictionary *cache, NSSet<NSString *> *livePaths);
 NSArray<NSURL *> *RecentClaudeTranscriptURLs(NSURL *projectsURL,
     NSTimeInterval earliest);
-NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache);
+NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache, BOOL *incomplete);
 NSData *ClaudeMergedRecords(NSArray<NSData *> *recordSets, NSTimeInterval start,
     NSTimeInterval end);
