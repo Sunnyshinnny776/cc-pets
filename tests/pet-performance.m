@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 // Standalone PetView benchmark. Never starts the app delegate or writes user preferences.
 #import "PetView+Private.h"
 #import "CCPetsImageLoader.h"
@@ -77,6 +78,7 @@ int main(int argc, const char **argv) {
         NSInteger rows = atoi(argv[2]);
         double seconds = atof(argv[3]);
         if ((rows != 9 && rows != 11) || !(seconds >= 1 && seconds <= 3600)) return 2;
+        if (getenv("CC_PETS_PREPARE_FRAMES")) return PreparePetFrames(path, rows) ? 0 : 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         NSWindow *host = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000,-10000,144,150)
@@ -91,7 +93,7 @@ int main(int argc, const char **argv) {
         Reading base = Read(nil);
         MeasuredPet *view;
         @autoreleasepool {
-            NSImage *sheet = LoadPetSpriteImage(path, CCPetsPetDecodeCellSize(), rows);
+            NSImage *sheet = LoadPetPlaybackImage(path, CCPetsPetDecodeCellSize(), rows);
             if (!sheet) return 1;
             view = [[MeasuredPet alloc] initWithFrame:NSMakeRect(0,0,144,150)
                 sheet:sheet rowCount:rows spritePath:path];
@@ -130,22 +132,24 @@ int main(int argc, const char **argv) {
         if (view.enhancement.idleActions.count) {
             // Exercise the actual random-action path, selecting one eligible strip at a time.
             view.microBehaviorTable = @[];
-            start = Read(view);
-            for (NSString *name in view.enhancement.idleActions) {
-                @autoreleasepool {
-                    for (NSString *other in view.enhancement.idleActions)
-                        view.nextActionTimes[other] = @(DBL_MAX);
-                    [view.nextActionTimes removeObjectForKey:name];
-                    [view startMicroBehavior];
-                    Pump(0.35);
-                    if (!view.nextActionTimes[name]) {
-                        fprintf(stderr, "Clip did not start in time: %s\n", name.UTF8String);
-                        return 1;
+            for (int pass = 0; pass < 2; pass++) {
+                start = Read(view);
+                for (NSString *name in view.enhancement.idleActions) {
+                    @autoreleasepool {
+                        for (NSString *other in view.enhancement.idleActions)
+                            view.nextActionTimes[other] = @(DBL_MAX);
+                        [view.nextActionTimes removeObjectForKey:name];
+                        [view startMicroBehavior];
+                        Pump(0.35);
+                        if (!view.nextActionTimes[name]) {
+                            fprintf(stderr, "Clip did not start in time: %s\n", name.UTF8String);
+                            return 1;
+                        }
+                        [view stopClip];
                     }
-                    [view stopClip];
                 }
+                Report(pass ? "warm-clips" : "clips", base, start, view);
             }
-            Report("clips", base, start, view);
         }
         if (view.enhancement.clips[@"sleep"]) {
             if (![view playClip:@"sleep"]) return 1;

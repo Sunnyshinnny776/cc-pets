@@ -42,6 +42,8 @@ truth for the version.
 
 ### Pets
 
+- Keep the current frame alive until the display layer takes ownership, preventing a crash when the cache evicts a frame during an animation change.
+- Cache lossless frames locally for large sprite sheets and reuse recently played gestures at the display resolution. Release unused frames when the pet is hidden or macOS signals memory pressure.
 - Move asset preparation, validation, GIF previews and installation into the native `cc-pets studio` CLI. Update the optional Studio skill to 1.2.0 in AI Studio to use these commands.
 - Share natural blinks, gaze shifts, twitches and tail swishes between ByteMochi and custom pets. Export and repair idle layers while keeping existing gestures.
 - Give ByteMochi a high-resolution sprite sheet, layered breathing and independent gestures. Pets with a sleep animation rest after three minutes of inactivity.

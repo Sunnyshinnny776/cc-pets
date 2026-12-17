@@ -99,7 +99,7 @@ CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
   -framework Security -framework IOKit \
   -framework QuartzCore \
   -framework UserNotifications \
-  -lsqlite3 \
+  -lsqlite3 -lcompression \
   "${SOURCES[@]}" \
   -o "${BUILD_DIR}/cc-pets"
 

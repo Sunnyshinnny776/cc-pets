@@ -1,5 +1,6 @@
 #import "PetView+Private.h"
 #import "CCPetsPetValidation.h"
+#import "CCPetsFrameStore.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <assert.h>
 
@@ -307,6 +308,9 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
         [view startMicroBehavior];
         WaitForAction(view);
         assert([view.activeClip isEqual:name] && !view.microActive);
+        assert([view.gestureCache objectForKey:name] == view.activeClipFrames);
+        CGImageRef first = (__bridge CGImageRef)view.activeClipFrames.firstObject;
+        assert(CGImageGetWidth(first) >= 140 && CGImageGetWidth(first) < 384);
         assert(view.nextActionTimes[name].doubleValue == view.clipEnd + view.enhancement.clips[name].cooldown);
         [view updateLayer];
         assert(layers.hidden && [view.spriteLayer animationForKey:@"petClip"]);
@@ -317,6 +321,9 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
         [view startMicroBehavior];
         assert(!view.activeClip && !view.microActive && view.microCountdown > 0);
     }
+    assert([view.gestureCache objectForKey:@"blush"]);
+    [view purgeFrameCaches];
+    assert(![view.gestureCache objectForKey:@"blush"]);
     for (NSString *name in @[@"sleep", @"wake"]) {
         assert([view playClip:name]);
         [view updateLayer];
@@ -335,6 +342,106 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
     CAKeyframeAnimation *subtle = (id)[view.spriteLayer animationForKey:@"breath"];
     assert([subtle.keyPath isEqual:@"transform.scale.y"] && !subtle.additive);
     assert([subtle.values[0] doubleValue] == 1 && [subtle.values[1] doubleValue] < 1.004);
+}
+
+// Simulate pressure at the two points where setContents: used to receive a
+// borrowed frame: immediately on insert and just after a cache hit.
+@interface EvictingFrameCache : NSCache
+@property(nonatomic, weak) id lastInserted;
+@property(nonatomic) BOOL discardOnInsert;
+@end
+
+@implementation EvictingFrameCache
+- (void)setObject:(id)object forKey:(id)key cost:(NSUInteger)cost {
+    self.lastInserted = object;
+    if (!self.discardOnInsert) [super setObject:object forKey:key cost:cost];
+}
+@end
+
+@interface FrameLifetimeView : PetView
+@property(nonatomic) BOOL purgeBeforeDisplay;
+@end
+
+@implementation FrameLifetimeView
+- (void)updateBreathingAnimation {
+    [super updateBreathingAnimation];
+    if (!self.purgeBeforeDisplay) return;
+    self.purgeBeforeDisplay = NO;
+    [self purgeFrameCaches];
+    EvictingFrameCache *cache = (id)self.cellCache;
+    assert(cache.lastInserted);
+}
+@end
+
+static void VerifyFrameLifetime(NSImage *sheet, NSString *path) {
+    FrameLifetimeView *view = [[FrameLifetimeView alloc] initWithFrame:NSMakeRect(0,0,144,150)
+        sheet:sheet rowCount:9 spritePath:path];
+    EvictingFrameCache *cache = [EvictingFrameCache new];
+    view.cellCache = cache;
+    for (int i = 0; i < 12; i++) @autoreleasepool {
+        [view resetAgentToIdle];
+        [view updateLayer];
+        assert(!view.spriteLayer.contents);
+        cache.discardOnInsert = YES;
+        [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+        view.purgeBeforeDisplay = YES;
+        [view updateLayer];
+        assert(view.rowIndex == 8 && view.spriteLayer.contents == cache.lastInserted);
+
+        cache.discardOnInsert = NO;
+        [view handleAgentEvent:@"PreToolUse" tool:@"Edit" failed:NO];
+        view.frameIndex = i % 6;
+        @autoreleasepool { [view updateLayer]; }
+        view.spriteLayer.contents = nil;
+        view.purgeBeforeDisplay = YES;
+        [view updateLayer];
+        assert(view.rowIndex == 7 && view.spriteLayer.contents == cache.lastInserted);
+    }
+    puts("PetView frame ownership during cache eviction passed");
+}
+
+// Verify native pixel parity and stable stationary regions after scaling and edge filtering.
+static void VerifyFrameStore(NSString *path) {
+    assert(PreparePetFrames(path, 9));
+    NSImage *packed = LoadPetPlaybackImage(path, NSMakeSize(140,150), 9);
+    assert(PetHasFrameStore(packed));
+    VerifyFrameLifetime(packed, path);
+    assert(!CopyPetFrame(packed, 11, 0, 0) && !CopyPetFrame(packed, 9, -1, 0));
+    assert(!CopyPetFrame(packed, 9, 0, 8) && !CopyPetFrame(packed, 9, 9, 0));
+    NSImage *original = [[NSImage alloc] initWithContentsOfFile:path];
+    PetView *reference = [[PetView alloc] initWithFrame:NSMakeRect(0,0,144,150)
+        sheet:original rowCount:9 spritePath:path];
+    PetView *view = [[PetView alloc] initWithFrame:reference.frame sheet:packed rowCount:9 spritePath:path];
+    for (int zoom = 0; zoom <= 2; zoom++) {
+        reference.frame = view.frame = zoom ? NSMakeRect(0,0,140*zoom+4,150*zoom) : NSMakeRect(0,0,388,416);
+        NSData *first = nil;
+        for (int i = 0; i < 6; i++) @autoreleasepool {
+            reference.rowIndex = view.rowIndex = 7;
+            reference.frameIndex = view.frameIndex = i;
+            [reference updateLayer];
+            [view updateLayer];
+            CGImageRef a = (__bridge CGImageRef)reference.spriteLayer.contents;
+            CGImageRef b = (__bridge CGImageRef)view.spriteLayer.contents;
+            assert(a && b && CGImageGetWidth(a) == CGImageGetWidth(b) && CGImageGetHeight(a) == CGImageGetHeight(b));
+            NSData *left = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(a)));
+            NSData *right = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(b)));
+            assert(left.length && left.length == right.length);
+            if (!zoom) assert([left isEqual:right]);
+            else {
+                // Cropping from the whole sheet used fractional sampling phases. In the
+                // new path the head and feet must stay registered while the paws move.
+                if (!first) first = right;
+                NSUInteger stride = CGImageGetBytesPerRow(b);
+                NSUInteger top = stride * CGImageGetHeight(b) / 2;
+                NSUInteger bottom = stride * (CGImageGetHeight(b) / 10);
+                assert(!memcmp(first.bytes, right.bytes, top));
+                assert(!memcmp((const uint8_t *)first.bytes + first.length - bottom,
+                               (const uint8_t *)right.bytes + right.length - bottom, bottom));
+            }
+        }
+    }
+    [view setAnimationSuspended:YES];
+    assert(![view.cellCache objectForKey:@61]);
 }
 
 int main(int argc, const char **argv) {
@@ -406,6 +513,7 @@ int main(int argc, const char **argv) {
         assert([@"{" writeToFile:sidecar atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
         assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
         VerifyByteMochi(view, @(argv[1]));
+        VerifyFrameStore(@(argv[1]));
         puts("PetView enhanced idle, action, switch, fallback and built-in ByteMochi checks passed");
     }
     return 0;

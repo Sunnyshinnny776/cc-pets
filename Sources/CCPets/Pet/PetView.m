@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 #import "PetView+Private.h"
 #import "CCPetsPaths.h"
 
@@ -19,6 +20,16 @@ static double BreathRange(double low, double high) {
         _petMenuPreviewCache.totalCostLimit = 4 * 1024 * 1024;
         _cellCache = [NSCache new];
         _cellCache.totalCostLimit = 6 * 1024 * 1024;
+        _gestureCache = [NSCache new];
+        _gestureCache.countLimit = 5;
+        _gestureCache.totalCostLimit = 10 * 1024 * 1024;
+        _memoryPressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+            DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
+        if (_memoryPressure) {
+            __weak PetView *weakSelf = self;
+            dispatch_source_set_event_handler(_memoryPressure, ^{ [weakSelf purgeFrameCaches]; });
+            dispatch_resume(_memoryPressure);
+        }
         self.wantsLayer = YES;
         _spriteLayer = [CALayer layer];
         [self configureEnhancementForSprite:path];
@@ -50,6 +61,7 @@ static double BreathRange(double low, double high) {
 // 只碰 ivar，不走属性 setter：setter 会调用 updateFrameTimer，在 dealloc 期间
 // 重新排一个定时器出来。
 - (void)dealloc {
+    if (_memoryPressure) dispatch_source_cancel(_memoryPressure);
     [_frameTimer invalidate];
     if (_globalMouseMonitor) [NSEvent removeMonitor:_globalMouseMonitor];
     if (_localMouseMonitor) [NSEvent removeMonitor:_localMouseMonitor];
@@ -121,7 +133,7 @@ static double BreathRange(double low, double high) {
         self.pendingAction = nil;
         // 屏幕睡了就把栅格化缓存整个放掉：这是常驻内存里最大的一块，而睡眠期间一格都用不上。
         // 醒来重新栅格化只是几毫秒的事，换十几兆常驻内存很划算。
-        [self.cellCache removeAllObjects];
+        [self purgeFrameCaches];
     } else {
         [self updateSpriteContents];
     }
@@ -582,18 +594,15 @@ static double BreathRange(double low, double high) {
         [self playRow:3 throughFrame:3 oneShot:YES];
     }
 }
-// 每一格都用**原来 drawRect: 那一次绘制**预先栅格化成位图，再交给 layer。
-//
-// 试过两条更"聪明"的路，都不行，别改回去：
-//   1. CGImageCreateWithImageInRect 预裁——素材经 LoadPetSpriteImage 缩略后不保证能被
-//      8 列 rowCount 行整除（超大素材缩略后可能得到小数尺寸的源格），
-//      小数矩形会被取整，采样相位偏掉，边缘整行错位。
-//   2. 整表交给 layer + contentsRect 选帧——CA 自己的最近邻缩放相位同样和 NSImage 对不上，
-//      实测形状吻合度反而从 99.4% 掉到 93.5%。
-// 照搬原来的 drawInRect:fromRect: 才能保证逐像素等价：栅格化的是同一段代码，只是从
-// 每帧执行挪到了每格一次。
-- (void)rebuildSpriteCache {
+// 不移除正在播放的 contents 或关键帧。旧的异步请求完成后不能把缓存重新填满。
+- (void)purgeFrameCaches {
+    self.pendingAction = nil;
     [self.cellCache removeAllObjects];
+    [self.gestureCache removeAllObjects];
+    [self.petMenuPreviewCache removeAllObjects];
+}
+- (void)rebuildSpriteCache {
+    [self purgeFrameCaches];
     CGFloat scale = self.spriteScale;
     self.spriteLayer.contentsScale = scale;
     // 上限按倍率和行数定，不能写死：11 行素材光十六向朝向就占 16 格，加上待机和动作帧，
@@ -607,7 +616,8 @@ static double BreathRange(double low, double high) {
     NSUInteger cellCost = (NSUInteger)(ceil(pointSize.width * scale) *
         ceil(pointSize.height * scale) * 4);
     NSUInteger affordable = MIN((NSUInteger)(self.spriteRowCount * 8), (NSUInteger)20);
-    self.cellCache.totalCostLimit = MAX(cellCost * affordable, (NSUInteger)(2 * 1024 * 1024));
+    self.cellCache.countLimit = affordable;
+    self.cellCache.totalCostLimit = MIN(12 * 1024 * 1024, MAX(cellCost * affordable, (NSUInteger)(2 * 1024 * 1024)));
     [self updateSpriteContents];
 }
 // 视网膜屏上必须按 backingScaleFactor 栅格化。原来 drawRect: 是直接画进 2x 的后备存储，
@@ -622,15 +632,17 @@ static double BreathRange(double low, double high) {
     // 换显示器会改 backingScaleFactor，缓存里全是按旧倍率栅格化的位图，必须整体作废。
     [self rebuildSpriteCache];
 }
-- (CGImageRef)cellImageForRow:(NSInteger)row frame:(NSInteger)frame {
-    if (!self.sheet || self.spriteRowCount <= 0) return NULL;
+// NSCache 可以在插入时或交给 CALayer 之前淘汰当前帧。返回 ARC 管理的对象，
+// 让调用方持有图片，避免把仅由缓存保活的 CGImageRef 传给 setContents:。
+- (id)cellImageForRow:(NSInteger)row frame:(NSInteger)frame {
+    if (!self.sheet || self.spriteRowCount <= 0) return nil;
     NSNumber *key = @(row * 8 + frame);
     id cached = [self.cellCache objectForKey:key];
-    if (cached) return (__bridge CGImageRef)cached;
+    if (cached) return cached;
 
     NSRect target = NSInsetRect(self.bounds, 2, 0);
     NSSize pointSize = target.size;
-    if (pointSize.width <= 0 || pointSize.height <= 0) return NULL;
+    if (pointSize.width <= 0 || pointSize.height <= 0) return nil;
     CGFloat scale = self.spriteScale;
     NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);
     NSInteger pixelHeight = (NSInteger)ceil(pointSize.height * scale);
@@ -649,18 +661,25 @@ static double BreathRange(double low, double high) {
     NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = context;
-    [self.sheet drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
+    CGImageRef tile = CopyPetFrame(self.sheet, self.spriteRowCount, row, frame);
+    NSImage *image = self.sheet;
+    if (tile) {
+        image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
+        source = (NSRect){NSZeroPoint, image.size};
+        CGImageRelease(tile);
+    }
+    [image drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
         operation:NSCompositingOperationSourceOver fraction:1.0
         respectFlipped:NO hints:@{NSImageHintInterpolation:
             @(self.enhancement.smooth ? NSImageInterpolationHigh : NSImageInterpolationNone)}];
     [NSGraphicsContext restoreGraphicsState];
 
-    CGImageRef cell = rep.CGImage;
-    if (!cell) return NULL;
-    id rendered = self.enhancement ? [self.enhancement displayFrame:(__bridge id)cell] : (__bridge id)cell;
+    id cell = (__bridge id)rep.CGImage;
+    if (!cell) return nil;
+    id rendered = self.enhancement ? [self.enhancement displayFrame:cell] : cell;
     [self.cellCache setObject:rendered forKey:key
         cost:(NSUInteger)(pixelWidth * pixelHeight * 4)];
-    return (__bridge CGImageRef)rendered;
+    return rendered;
 }
 // 只打标记，真正换图交给 AppKit 的显示周期。
 //
@@ -680,7 +699,7 @@ static double BreathRange(double low, double high) {
 - (void)updateLayer {
     BOOL layered = self.idleLayers && self.rowIndex == 0 && !self.activeClip && !self.oneShot;
     BOOL switchingLayers = self.idleLayers && self.idleLayers.root.hidden == layered;
-    CGImageRef cell = layered ? NULL : self.activeClip ? (__bridge CGImageRef)self.activeClipFrames.firstObject :
+    id cell = layered ? nil : self.activeClip ? self.activeClipFrames.firstObject :
         [self cellImageForRow:self.rowIndex frame:self.frameIndex];
     if (!cell && !layered) return;
     // 逐帧动画默认必须关掉隐式动画，否则每一帧都带 0.25s 淡入，等于一层永久拖影。
@@ -695,9 +714,10 @@ static double BreathRange(double low, double high) {
     if (switchingLayers) [self stopBreathing];
     [self.idleLayers setVisible:layered reduceMotion:self.reduceMotion lowPower:self.lowPowerMode];
     [self updateBreathingAnimation];
+    if (self.spriteLayer.contents == cell) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.spriteLayer.contents = (__bridge id)cell;
+    self.spriteLayer.contents = cell;
     [CATransaction commit];
 }
 - (void)layout {

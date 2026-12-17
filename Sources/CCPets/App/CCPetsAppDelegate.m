@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 // AppDelegate 主干：启动、退出、窗口跟随。各功能模块在 CCPetsAppDelegate+<模块>.m 里，
 // 共享常量和跨文件的方法声明见 CCPetsAppDelegate+Private.h。
 #import "CCPetsAppDelegate+Private.h"
@@ -244,7 +245,7 @@
     NSDictionary *selectedOption = [self petOptionWithID:selected inOptions:petOptions] ?: petOptions.firstObject;
     selected = selectedOption[@"id"];
     NSString *spritePath = selectedOption[@"path"];
-    NSImage *image = LoadPetSpriteImage(spritePath, CCPetsPetDecodeCellSize(),
+    NSImage *image = LoadPetPlaybackImage(spritePath, CCPetsPetDecodeCellSize(),
         [selectedOption[@"spriteRowCount"] integerValue] ?: 9);
     if (!image) {
         fprintf(stderr, "%s\n", [NSString stringWithFormat:L(@"Can't read the pet sprite: %@"), spritePath].UTF8String);

@@ -245,6 +245,7 @@ APP_INSTALL_TMP="$(mktemp -d /tmp/cc-pets-app-install-test.XXXXXX)"
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" "${PROJECT_DIR}/scripts/install-app.sh" >/dev/null
 INSTALLED_APP="${APP_INSTALL_TMP}/Applications/CC Pets.app"
 [[ -x "${INSTALLED_APP}/Contents/MacOS/cc-pets" ]]
+[[ -s "${CC_PETS_HOME}/cache/frames/builtin.bin" ]]
 installed_hash="$(/usr/bin/codesign -dv --verbose=4 "$INSTALLED_APP" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
 installed_pair="${INSTALLED_APP:h}/.cc-pets-remote/$installed_hash"
 [[ -x "$installed_pair/current/cc-pets-remote" ]]
@@ -719,6 +720,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
 
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" -framework Cocoa -framework QuartzCore -framework ImageIO \
+  "${PET_SRC[CCPetsImageLoader.m]:?}" "${PET_SRC[CCPetsFrameStore.m]:?}" -lcompression \
   "${PET_SRC[CCPetsPetEnhancement.m]:?}" "${PET_SRC[PetView.m]:?}" \
   "${PET_SRC[CCPetsIdleLayers.m]:?}" \
   "${PET_SRC[PetView+MicroBehavior.m]:?}" "${PROJECT_DIR}/tests/pet-enhancement-harness.m" \
@@ -1616,7 +1618,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
   -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/doctor-sections-harness.m" \
   -o "${DOCTOR_TMP}/doctor-sections-test"
@@ -1624,7 +1626,7 @@ doctor_env PATH="${DOCTOR_TMP}/shims:${DOCTOR_PATH}" "${DOCTOR_TMP}/doctor-secti
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" -DCC_PETS_VERSION="\"0.0.0-test\"" \
   -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" "${PROJECT_DIR}/tests/slack-configuration-harness.m" \
   -o "${DOCTOR_TMP}/slack-configuration-test"
 CC_PETS_HOME="${DOCTOR_TMP}/slack-home" CC_PETS_STATE_DIR="${DOCTOR_TMP}/slack-state" "${DOCTOR_TMP}/slack-configuration-test"
@@ -1682,7 +1684,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
   -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/profile-home-harness.m" \
   -o "${PROFILE_HOME_TMP}/profile-home-test"

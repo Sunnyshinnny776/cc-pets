@@ -18,6 +18,7 @@
 #import "CCPetsOpenCommand.h"
 #import "CCPetsPetStore.h"
 #import "CCPetsStudioCLI.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsTerminalFocus.h"
 #import "CCPetsProfiles.h"
@@ -31,6 +32,11 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         // 下面这些都是命令行入口，输出语言跟终端走；真正启动桌宠前再切回 App 的语言规则。
         CCPetsUseCommandLineLanguage(YES);
+        if (argc == 2 && strcmp(argv[1], "--prepare-bundled-frames") == 0) {
+            NSString *path = [NSBundle.mainBundle.resourcePath
+                stringByAppendingPathComponent:@"BundledPets/ByteMochi/spritesheet.webp"];
+            return PreparePetFrames(path, 9) ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
         if (argc > 1 && strcmp(argv[1], "--agy-bridge-title") == 0) {
             return CCBridgePrintAntigravityTitle(argc > 2 ? @(argv[2]) : nil);
         }

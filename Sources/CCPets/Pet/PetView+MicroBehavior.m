@@ -221,9 +221,15 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
             NSObject *request = [NSObject new];
             self.pendingAction = request;
             __weak PetView *weakView = self;
+            NSArray *cached = [self.gestureCache objectForKey:name];
+            CGSize pixels = CGSizeZero;
+            if (self.enhancement.smooth) {
+                CGFloat scale = self.spriteLayer.contentsScale;
+                pixels = CGSizeMake(ceil(self.spriteCacheSize.width * scale), ceil(self.spriteCacheSize.height * scale));
+            }
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                 @autoreleasepool {
-                    NSArray *frames = [clip decodeFrames];
+                    NSArray *frames = cached ?: [clip decodeFramesForSize:pixels];
                     dispatch_async(dispatch_get_main_queue(), ^{
                         PetView *view = weakView;
                         if (view.pendingAction != request) return;
@@ -231,6 +237,15 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
                         if (view.animationSuspended || view.lookDirection >= 0 || view.microActive ||
                             (view.activeClip && ![view.activeClip isEqual:@"idle"])) return;
                         if ([view playClip:name frames:frames]) {
+                            if (!cached) {
+                                NSUInteger cost = 0;
+                                for (id frame in frames) {
+                                    CGImageRef image = (__bridge CGImageRef)frame;
+                                    cost += CGImageGetBytesPerRow(image) * CGImageGetHeight(image);
+                                }
+                                if (cost && cost <= view.gestureCache.totalCostLimit)
+                                    [view.gestureCache setObject:frames forKey:name cost:cost];
+                            }
                             view.nextActionTimes[name] = @(view.clipEnd + clip.cooldown);
                         }
                     });

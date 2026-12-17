@@ -1,8 +1,10 @@
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 
 @interface CCPetsClip : NSObject
-// The player owns decoded frames only while this clip is on screen.
+// A zero target preserves the native resolution for looping clips.
 - (NSArray *)decodeFrames;
+- (NSArray *)decodeFramesForSize:(CGSize)pixels;
 @property(nonatomic, readonly) NSArray<NSNumber *> *keyTimes;
 @property(nonatomic, readonly) NSTimeInterval duration;
 @property(nonatomic, readonly) NSUInteger weight;

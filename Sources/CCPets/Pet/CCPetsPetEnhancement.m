@@ -22,9 +22,16 @@ static BOOL MatchesDigest(NSData *data, id expected) {
 
 // 白色轮廓光有时已经完全不透明。按到透明边界的距离取内侧毛色，
 // 只替换偏亮的中性色，不侵蚀轮廓，不改变 alpha。每个缓存格只做一次。
-static id DarkFurFrame(id image) {
+static id RenderFrame(id image, BOOL darkFur, CGSize targetSize) {
     CGImageRef source = (__bridge CGImageRef)image;
     NSInteger w = CGImageGetWidth(source), h = CGImageGetHeight(source);
+    if (targetSize.width > 0 && targetSize.height > 0) {
+        double scale = MIN(1, MAX(targetSize.width / w, targetSize.height / h));
+        w = ceil(w * scale);
+        h = ceil(h * scale);
+    }
+    if (!darkFur && w == (NSInteger)CGImageGetWidth(source) && h == (NSInteger)CGImageGetHeight(source))
+        return image;
     if (w < 24 || h < 24 || w > 12000000 / h) return image;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w*4, space,
@@ -32,7 +39,13 @@ static id DarkFurFrame(id image) {
     CGColorSpaceRelease(space);
     if (!ctx) return image;
     CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), source);
+    if (!darkFur) {
+        id result = CFBridgingRelease(CGBitmapContextCreateImage(ctx));
+        CGContextRelease(ctx);
+        return result ?: image;
+    }
     uint8_t *pixels = CGBitmapContextGetData(ctx);
     NSInteger radius = MAX(2, MIN(24, lround(h * 0.018)));
     uint8_t *depth = malloc(w*h);
@@ -119,7 +132,10 @@ static id DarkFurFrame(id image) {
     return clip;
 }
 - (NSArray *)decodeFrames {
-    return [CCPetsClip framesFromData:_encoded count:_keyTimes.count filterCount:_darkFur ? _keyTimes.count : 0];
+    return [self decodeFramesForSize:CGSizeZero];
+}
+- (NSArray *)decodeFramesForSize:(CGSize)pixels {
+    return [CCPetsClip framesFromData:_encoded count:_keyTimes.count darkFur:_darkFur pixels:pixels];
 }
 + (NSData *)verifiedStrip:(NSString *)path digest:(id)digest count:(NSUInteger)count
                    budget:(NSUInteger *)remaining {
@@ -144,15 +160,16 @@ static id DarkFurFrame(id image) {
     return data;
 }
 + (NSArray *)framesAtPath:(NSString *)path digest:(id)digest count:(NSUInteger)count
-                  budget:(NSUInteger *)remaining filterCount:(NSUInteger)filterCount {
+                  budget:(NSUInteger *)remaining {
     NSData *encoded = [self verifiedStrip:path digest:digest count:count budget:remaining];
-    return [self framesFromData:encoded count:count filterCount:filterCount];
+    return [self framesFromData:encoded count:count darkFur:NO pixels:CGSizeZero];
 }
-+ (NSArray *)framesFromData:(NSData *)data count:(NSUInteger)count filterCount:(NSUInteger)filterCount {
++ (NSArray *)framesFromData:(NSData *)data count:(NSUInteger)count darkFur:(BOOL)darkFur pixels:(CGSize)pixels {
     if (!data) return nil;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!source) return nil;
-    CGImageRef strip = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    CGImageRef strip = CGImageSourceCreateImageAtIndex(source, 0,
+        (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCacheImmediately: @YES});
     CFRelease(source);
     if (!strip) return nil;
     NSMutableArray *frames = [NSMutableArray array];
@@ -161,7 +178,7 @@ static id DarkFurFrame(id image) {
         CGRect rect = CGRectMake(frames.count * width, 0, width, h);
         id frame = CFBridgingRelease(CGImageCreateWithImageInRect(strip, rect));
         if (!frame) break;
-        [frames addObject:i < filterCount ? DarkFurFrame(frame) : frame];
+        [frames addObject:RenderFrame(frame, darkFur, pixels)];
     }
     CGImageRelease(strip);
     if (frames.count != count) return nil;
@@ -222,13 +239,13 @@ static id DarkFurFrame(id image) {
     if (parts) {
         NSString *file = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"layers.png"];
         NSArray *frames = [CCPetsClip framesAtPath:file digest:layers[@"sha256"] count:parts.count
-            budget:&remaining filterCount:0];
+            budget:&remaining];
         if (frames) {
             result->_parts = parts;
             if (result.darkFurEdges) {
                 NSMutableArray *filtered = frames.mutableCopy;
                 for (NSUInteger i = 0; i < parts.count; i++)
-                    if (![parts[i][@"motion"] isEqual:@"blink"]) filtered[i] = DarkFurFrame(frames[i]);
+                    if (![parts[i][@"motion"] isEqual:@"blink"]) filtered[i] = RenderFrame(frames[i], YES, CGSizeZero);
                 frames = filtered;
             }
             result->_idleLayers = frames;
@@ -272,7 +289,7 @@ static id DarkFurFrame(id image) {
 }
 
 - (id)displayFrame:(id)frame {
-    return self.darkFurEdges ? DarkFurFrame(frame) : frame;
+    return self.darkFurEdges ? RenderFrame(frame, YES, CGSizeZero) : frame;
 }
 
 - (NSInteger)nextIdleFrame:(NSInteger)frame {

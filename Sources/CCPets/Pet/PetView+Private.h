@@ -62,6 +62,9 @@
 // 按格栅格化的位图。视网膜下每格 280×300×4 ≈ 328KB，整表 88 格会到 28MB，
 // 所以设 cost 上限让它只留住真正在播的那些格。
 @property NSCache<NSNumber *, id> *cellCache;
+@property NSCache<NSString *, NSArray *> *gestureCache;
+@property dispatch_source_t memoryPressure;
+- (void)purgeFrameCaches;
 
 // 主文件里实现、category 也要用的方法。
 - (NSArray<NSNumber *> *)framesFromZeroThrough:(NSInteger)last;
