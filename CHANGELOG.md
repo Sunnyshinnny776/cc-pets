@@ -15,6 +15,10 @@ truth for the version.
 
 ### Usage and quota
 
+- Read Codex and Claude Code logs in 256 KiB chunks. Codex reuses per-request token counts across usage windows and rebuilds local summaries on the first refresh.
+- Resume Antigravity CLI and App transcripts at the last complete line. A corrected step replaces its previous token count.
+- Keep other sessions updating when a log is unreadable. Retry failed reads before saving daily or monthly archives.
+- Refresh only the active account after a hook event. Keep the quota dashboard up to date while hidden and draw it when it opens.
 - Count Antigravity CLI and App tokens from their local transcripts, with separate filters on the Usage page. The hover panel's daily and 7-day summaries list them as Antigravity CLI and Antigravity App.
 - Read Antigravity subscription quota through `agy -p /usage --output-format json`, once per signed-in account. API-key mode shows local usage.
 - Show Antigravity in the hover panel with its own color, logo and display mode.
@@ -22,6 +26,7 @@ truth for the version.
 
 ### CC Bridge
 
+- Watch for client exits and Bridge activity. Periodic checks still catch missed events and disconnected terminals.
 - Antigravity CLI sessions exchange messages through hooks and MCP; messages are picked up on the next model invocation.
 - Antigravity App conversations can be woken through an opt-in Sidecar: `cc-pets bridge configure --agy-app=on`.
 - Add `--agy-allow` to skip approval for Bridge tools in Antigravity CLI.
@@ -43,6 +48,8 @@ truth for the version.
 ### Pets
 
 - Keep the current frame alive until the display layer takes ownership, preventing a crash when the cache evicts a frame during an animation change.
+- Schedule layered idle animations around the next movement. Reuse rendered typing and thinking frames under memory pressure and release unused frames when the pet falls asleep.
+- Use cached first frames for menu previews. Pet cards keep only the idle animation, and the catalog releases preview images when you leave the page.
 - Cache lossless frames locally for large sprite sheets and reuse recently played gestures at the display resolution. Release unused frames when the pet is hidden or macOS signals memory pressure.
 - Move asset preparation, validation, GIF previews and installation into the native `cc-pets studio` CLI. Update the optional Studio skill to 1.2.0 in AI Studio to use these commands.
 - Share natural blinks, gaze shifts, twitches and tail swishes between ByteMochi and custom pets. Export and repair idle layers while keeping existing gestures.
