@@ -6,6 +6,7 @@
 #import "CCPetsPaths.h"
 #import "CCPetsPhrases.h"
 #import "CCPetsPreviews.h"
+#import "CCPetsPetCatalog.h"
 #import "CCPetsQuotaHistory.h"
 #import "CCPetsUsage.h"
 #import "CCPetsVersion.h"
@@ -30,6 +31,8 @@
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 5 && !strcmp(argv[1], "--decode-pet-preview"))
+            return CCPetsDecodePreview(atoi(argv[2]), atoi(argv[3]), !strcmp(argv[4], "idle"));
         // 下面这些都是命令行入口，输出语言跟终端走；真正启动桌宠前再切回 App 的语言规则。
         CCPetsUseCommandLineLanguage(YES);
         if (argc == 2 && strcmp(argv[1], "--prepare-bundled-frames") == 0) {

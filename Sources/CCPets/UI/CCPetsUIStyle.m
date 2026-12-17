@@ -836,9 +836,8 @@ static id PreviewTile(CGImageRef tile, CGSize pixels) {
     // 换 contents 默认有 0.25s 淡入，逐帧动画上会拖影。
     [CATransaction setDisableActions:YES];
     id contents = (__bridge id)frame;
-    if (packed && self.timer.isValid) {
-        CGSize pixels = [self convertSizeToBacking:self.bounds.size];
-        contents = PreviewTile(frame, pixels);
+    if (frame && self.timer.isValid && (packed || self.rowCount == 1)) {
+        if (packed) contents = PreviewTile(frame, [self convertSizeToBacking:self.bounds.size]);
         if (self.frameIndex == 0) self.cycle = [NSMutableArray array];
         if (self.cycle.count == (NSUInteger)self.frameIndex) [self.cycle addObject:contents];
     }

@@ -3,7 +3,6 @@
 #import "CCPetsDiagnosticsPage.h"
 #import "CCPetsFormBuilder.h"
 #import "CCPetsGlassView.h"
-#import "CCPetsImageLoader.h"
 #import "CCPetsIDEIntegration.h"
 #import "CCPetsTerminalIntegration.h"
 #import "CCPetsRexIntegration.h"
@@ -618,7 +617,7 @@ static const CGFloat QuotaCardGripHitWidth = 20;
 @property(nonatomic) NSStackView *pickerRows;
 @property(nonatomic) NSMutableDictionary<NSString *, CCPetsTileView *> *petTiles;
 @property(nonatomic) NSMutableDictionary<NSString *, CCPetsSpriteView *> *petSprites;
-@property(nonatomic) NSMutableDictionary<NSString *, NSImage *> *sheetCache;
+@property(nonatomic) NSOperationQueue *previewQueue;
 // 自己素材文件夹里的宠物才有：卡片右上角的删除按钮和右键菜单项。当前这只不让删，和桌宠右键菜单一致。
 @property(nonatomic) NSMutableDictionary<NSString *, NSButton *> *petDeleteButtons;
 @property(nonatomic) NSMutableDictionary<NSString *, NSMenuItem *> *petDeleteItems;
@@ -641,7 +640,9 @@ static const NSUInteger PetPickerColumns = 4;
 - (void)loadView {
     self.petTiles = [NSMutableDictionary dictionary];
     self.petSprites = [NSMutableDictionary dictionary];
-    self.sheetCache = [NSMutableDictionary dictionary];
+    self.previewQueue = [NSOperationQueue new];
+    self.previewQueue.maxConcurrentOperationCount = 1;
+    self.previewQueue.qualityOfService = NSQualityOfServiceUserInitiated;
     self.petDeleteButtons = [NSMutableDictionary dictionary];
     self.petDeleteItems = [NSMutableDictionary dictionary];
     [super loadView];
@@ -716,6 +717,8 @@ static const NSUInteger PetPickerColumns = 4;
 }
 
 - (void)dealloc {
+    [_catalog pausePreviews];
+    [_previewQueue cancelAllOperations];
     [self stopWatchingPetsDirectory];
 }
 
@@ -856,6 +859,7 @@ static const NSUInteger PetPickerColumns = 4;
 
 // 宠物卡片：精灵图 + 名字 + 来源。最后一张是「添加宠物」，切到在线目录。
 - (void)rebuildPicker {
+    [self.previewQueue cancelAllOperations];
     for (NSView *view in [self.pickerRows.arrangedSubviews copy]) {
         [self.pickerRows removeArrangedSubview:view];
         [view removeFromSuperview];
@@ -991,25 +995,18 @@ static const NSUInteger PetPickerColumns = 4;
     return tile;
 }
 
-// 精灵图解码要几十毫秒一张，Codex 导入的宠物可能有几十只：每张放到下一轮主线程再解，
-// 页面先出来，图一张张补上。解码器会读屏幕倍率，所以留在主线程。
+// 后台逐张解码，视图只持有独立的第一行。切页、重建列表后丢弃旧结果。
 - (void)loadSheetForOption:(NSDictionary *)option intoSprite:(CCPetsSpriteView *)sprite {
     NSString *path = option[@"path"];
     NSInteger rowCount = [option[@"rowCount"] integerValue] ?: 9;
-    NSImage *cached = self.sheetCache[path];
-    if (cached) {
-        [sprite setSheet:cached rowCount:rowCount];
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
     __weak CCPetsSpriteView *weakSprite = sprite;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!weakSelf || !weakSprite || path.length == 0) return;
-        NSImage *sheet = LoadPetSpriteImage(path, NSMakeSize(66, 72), rowCount);
-        if (!sheet) return;
-        weakSelf.sheetCache[path] = sheet;
-        [weakSprite setSheet:sheet rowCount:rowCount];
-    });
+    [self.previewQueue addOperationWithBlock:^{
+        @autoreleasepool {
+            if (!weakSprite || !path.length) return;
+            NSImage *strip = CCPetsInstalledPetPreview(path, rowCount);
+            if (strip) dispatch_async(dispatch_get_main_queue(), ^{ [weakSprite setSheet:strip rowCount:1]; });
+        }
+    }];
 }
 
 - (void)updatePetSelection {

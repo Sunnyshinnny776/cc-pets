@@ -4,6 +4,8 @@
 @interface CCPetsIdleLayers : NSObject
 @property(nonatomic, readonly) CALayer *root;
 @property(nonatomic, readonly) BOOL needsGazeDirection;
+@property(nonatomic, readonly) NSInteger ticksUntilMotion;
+- (void)skipQuietTicks:(NSInteger)ticks;
 - (instancetype)initWithFrames:(NSArray *)frames parts:(NSArray<NSDictionary *> *)parts;
 - (void)configureBreathing:(NSDictionary *)spec;
 - (void)applyBreath:(CAKeyframeAnimation *)curve;

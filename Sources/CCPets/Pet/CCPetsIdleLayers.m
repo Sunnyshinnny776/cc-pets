@@ -142,6 +142,20 @@ static CAKeyframeAnimation *Motion(NSString *path, NSArray *values, double durat
     if (visible && !reduce) [self animateParts];
     [CATransaction commit];
 }
+- (NSInteger)ticksUntilMotion {
+    if (_root.hidden || _reduce) return NSIntegerMax;
+    NSInteger ticks = _eyes.count ? _blinkTicks : NSIntegerMax;
+    if (_twitchParts.count) ticks = MIN(ticks, _twitchTicks);
+    if (_gaze.count) ticks = MIN(ticks, _lookTicks);
+    return ticks;
+}
+// 最后一拍仍由 tickLookingToward: 处理，确保眼神、眨眼和耳朵同时到期时都能播放。
+- (void)skipQuietTicks:(NSInteger)ticks {
+    if (_root.hidden || _reduce) return;
+    if (_eyes.count) _blinkTicks = MAX(1, _blinkTicks - ticks);
+    if (_twitchParts.count) _twitchTicks = MAX(1, _twitchTicks - ticks);
+    if (_gaze.count) _lookTicks = MAX(1, _lookTicks - ticks);
+}
 - (BOOL)needsGazeDirection {
     return _gaze.count && _lookTicks <= 1 && !_root.hidden && !_reduce;
 }

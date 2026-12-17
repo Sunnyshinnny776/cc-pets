@@ -6,7 +6,12 @@ static double BreathRange(double low, double high) {
     return low + (high-low) * arc4random_uniform(1001) / 1000.0;
 }
 
-@implementation PetView
+@implementation PetView {
+    // 每行至多 8 格。循环播放时复用最终显示位图，不复制像素。
+    // 思考和敲键盘在一次工具调用前后会反复切换，允许它们共用同一份预算。
+    id _loopFrames[2][8];
+    NSUInteger _loopBytes[2];
+}
 - (instancetype)initWithFrame:(NSRect)frame sheet:(NSImage *)sheet rowCount:(NSInteger)rowCount
                    spritePath:(NSString *)path {
     if ((self = [super initWithFrame:frame])) {
@@ -27,7 +32,14 @@ static double BreathRange(double low, double high) {
             DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
         if (_memoryPressure) {
             __weak PetView *weakSelf = self;
-            dispatch_source_set_event_handler(_memoryPressure, ^{ [weakSelf purgeFrameCaches]; });
+            dispatch_source_set_event_handler(_memoryPressure, ^{
+                PetView *view = weakSelf;
+                if (!view) return;
+                if (dispatch_source_get_data(view.memoryPressure) & DISPATCH_MEMORYPRESSURE_CRITICAL)
+                    [view purgeFrameCaches];
+                else
+                    [view purgeTransientFrames];
+            });
             dispatch_resume(_memoryPressure);
         }
         self.wantsLayer = YES;
@@ -95,6 +107,7 @@ static double BreathRange(double low, double high) {
 - (void)updateFrameTimer {
     BOOL shouldRun = !self.animationSuspended;
     if (!shouldRun) {
+        self.quietTicks = 0;
         [self.frameTimer invalidate];
         self.frameTimer = nil;
         return;
@@ -108,6 +121,7 @@ static double BreathRange(double low, double high) {
     if (self.lowPowerMode) interval *= 1.5;
     if (self.reduceMotion) interval *= 2.0;
     if (self.frameTimer.isValid && self.frameTimer.timeInterval == interval) return;
+    self.quietTicks = 0;
     [self.frameTimer invalidate];
     // 必须注册到 common modes：performWindowDragWithEvent: 期间主 runloop 处于
     // NSEventTrackingRunLoopMode，只挂在默认 mode 上的定时器不会触发，宠物会
@@ -266,6 +280,7 @@ static double BreathRange(double low, double high) {
     return row == 0;
 }
 - (void)configureEnhancementForSprite:(NSString *)path {
+    [self cancelIdleDelay];
     self.pendingAction = nil;
     [self stopClip];
     [self stopBreathing];
@@ -285,15 +300,24 @@ static double BreathRange(double low, double high) {
 }
 // 高清条带走离散关键帧，不提高全局定时器频率。使用图层本地时间，睡眠期间
 // 既有的 speed/timeOffset 暂停机制同时冻结动画和一次性动作的截止时刻。
+- (CGSize)clipPixelSize {
+    if (!self.enhancement.smooth) return CGSizeZero;
+    CGFloat scale = self.spriteLayer.contentsScale;
+    return CGSizeMake(ceil(self.spriteCacheSize.width * scale), ceil(self.spriteCacheSize.height * scale));
+}
 - (BOOL)playClip:(NSString *)name {
     CCPetsClip *clip = self.enhancement.clips[name];
     if (!clip || self.rowIndex != 0 || self.oneShot || self.agentActive || self.draggingPet) return NO;
     if ([self.activeClip isEqual:name]) return YES;
-    return [self playClip:name frames:[clip decodeFrames]];
+    return [self playClip:name frames:[clip decodeFramesForSize:[self clipPixelSize]]];
 }
 - (BOOL)playClip:(NSString *)name frames:(NSArray *)frames {
     CCPetsClip *clip = self.enhancement.clips[name];
     if (!clip || !frames.count || self.rowIndex != 0 || self.oneShot || self.agentActive || self.draggingPet) return NO;
+    [self cancelIdleDelay];
+    [self releaseLoopFrames];
+    // 入睡前已长时间没有交互。保留当前图层的强引用，释放工作动作和预览。
+    if ([name isEqual:@"sleep"]) [self purgeFrameCaches];
     self.pendingAction = nil;
     [self stopClip];
     self.activeClip = name;
@@ -427,7 +451,33 @@ static double BreathRange(double low, double high) {
     if (self.agentActive || self.oneShot) return;
     [self playRow:0 throughFrame:5 oneShot:NO];
 }
+- (void)cancelIdleDelay {
+    if (!self.quietTicks) return;
+    self.quietTicks = 0;
+    self.frameTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:self.frameTimer.timeInterval];
+}
+// 分层、定格和 CA 条带在两次动作之间不需要逐拍回调。只推迟这一次唤醒，
+// 不更改帧间隔，普通精灵图、拖拽和工作动作依然按原速播放。
+- (void)deferIdleTimer:(NSTimer *)timer layers:(CCPetsIdleLayers *)layers {
+    if (!timer || self.draggingPet || self.microActive || self.oneShot || self.agentActive ||
+        self.rowIndex != 0 || !self.window) return;
+    NSTimeInterval interval = timer.timeInterval;
+    NSInteger ticks = layers ? layers.ticksUntilMotion : NSIntegerMax;
+    if ([self canStartMicroBehavior]) ticks = MIN(ticks, self.microCountdown);
+    NSTimeInterval delay = 5;
+    if (self.breathEnd) {
+        CFTimeInterval now = [self.spriteLayer convertTime:CACurrentMediaTime() fromLayer:nil];
+        delay = MIN(delay, self.breathEnd - now);
+    }
+    if (self.enhancement.clips[@"sleep"]) delay = MIN(delay, [self secondsUntilSleep]);
+    ticks = MIN(ticks, (NSInteger)ceil(delay / interval));
+    if (ticks <= 1) return;
+    self.quietTicks = ticks - 1;
+    timer.fireDate = [NSDate dateWithTimeIntervalSinceNow:ticks * interval];
+}
 - (void)nextFrame:(NSTimer *)timer {
+    NSInteger skipped = self.quietTicks;
+    self.quietTicks = 0;
     if (self.lookDirection >= 0) {
         if (CFAbsoluteTimeGetCurrent() >= self.attentionUntil) [self releaseAttention];
         return;
@@ -459,22 +509,26 @@ static double BreathRange(double low, double high) {
 
     // 微动调度：只在待机且无人打扰时倒数，到点起一个小动作。
     if ([self canStartMicroBehavior]) {
-        self.microCountdown -= 1;
+        self.microCountdown -= 1 + skipped;
         if (self.microCountdown <= 0) {
             [self startMicroBehavior];
             return;
         }
     }
 
-    if (self.activeClip) return;
-    if (self.enhancement.fixedIdleFrame && self.rowIndex == 0 && !self.oneShot) return;
+    if (self.activeClip || (self.enhancement.fixedIdleFrame && self.rowIndex == 0 && !self.oneShot)) {
+        [self deferIdleTimer:timer layers:nil];
+        return;
+    }
     if (self.idleLayers && self.rowIndex == 0 && !self.oneShot) {
+        if (skipped) [self.idleLayers skipQuietTicks:skipped];
         NSPoint delta = NSZeroPoint;
         if (self.idleLayers.needsGazeDirection && self.window && !self.reduceMotion) {
             NSPoint mouse = self.window.mouseLocationOutsideOfEventStream;
             delta = NSMakePoint(mouse.x - NSMidX(self.frame), mouse.y - NSMidY(self.frame));
         }
         [self.idleLayers tickLookingToward:delta];
+        [self deferIdleTimer:timer layers:self.idleLayers];
         return;
     }
     // 当前帧还没停够拍数就原地不动。停留期间连 needsDisplay 都不置，这一拍是纯空转。
@@ -595,15 +649,41 @@ static double BreathRange(double low, double high) {
     }
 }
 // 不移除正在播放的 contents 或关键帧。旧的异步请求完成后不能把缓存重新填满。
-- (void)purgeFrameCaches {
+- (void)releaseLoopAtIndex:(NSUInteger)index {
+    if (!_loopBytes[index]) return;
+    for (NSUInteger i = 0; i < 8; i++) _loopFrames[index][i] = nil;
+    _loopBytes[index] = 0;
+}
+- (void)releaseLoopFrames {
+    [self releaseLoopAtIndex:0];
+    [self releaseLoopAtIndex:1];
+}
+- (void)purgeTransientFrames {
     self.pendingAction = nil;
     [self.cellCache removeAllObjects];
     [self.gestureCache removeAllObjects];
     [self.petMenuPreviewCache removeAllObjects];
 }
+- (void)purgeFrameCaches {
+    [self releaseLoopFrames];
+    [self purgeTransientFrames];
+}
+- (void)resizeLoopFrames {
+    if (![self.activeClip isEqual:@"idle"] && ![self.activeClip isEqual:@"sleep"]) return;
+    NSArray *frames = [self.enhancement.clips[self.activeClip] decodeFramesForSize:[self clipPixelSize]];
+    if (!frames.count) return;
+    CAKeyframeAnimation *loop = [[self.spriteLayer animationForKey:@"petClip"] copy];
+    if (loop) {
+        loop.values = frames;
+        [self.spriteLayer addAnimation:loop forKey:@"petClip"];
+    }
+    self.activeClipFrames = frames;
+    self.needsDisplay = YES;
+}
 - (void)rebuildSpriteCache {
     [self purgeFrameCaches];
     CGFloat scale = self.spriteScale;
+    CGSize previous = [self clipPixelSize];
     self.spriteLayer.contentsScale = scale;
     // 上限按倍率和行数定，不能写死：11 行素材光十六向朝向就占 16 格，加上待机和动作帧，
     // 固定 6MB（视网膜下约 18 格）会卡在淘汰边缘，鼠标绕着宠物转就不停重栅格化。
@@ -613,6 +693,11 @@ static double BreathRange(double low, double high) {
     // 偶尔几个朝向格，20 格足够，超出的部分纯粹是白占着。
     NSSize pointSize = NSInsetRect(self.bounds, 2, 0).size;
     self.spriteCacheSize = pointSize;
+    if (self.enhancement.smooth && self.activeClip && !CGSizeEqualToSize(previous, [self clipPixelSize])) {
+        // 滑动大小时复用原动画，停下再按新倍率换帧，保留 beginTime。
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resizeLoopFrames) object:nil];
+        [self performSelector:@selector(resizeLoopFrames) withObject:nil afterDelay:0.15];
+    }
     NSUInteger cellCost = (NSUInteger)(ceil(pointSize.width * scale) *
         ceil(pointSize.height * scale) * 4);
     NSUInteger affordable = MIN((NSUInteger)(self.spriteRowCount * 8), (NSUInteger)20);
@@ -636,10 +721,30 @@ static double BreathRange(double low, double high) {
 // 让调用方持有图片，避免把仅由缓存保活的 CGImageRef 传给 setContents:。
 - (id)cellImageForRow:(NSInteger)row frame:(NSInteger)frame {
     if (!self.sheet || self.spriteRowCount <= 0) return nil;
+    // 压力警告下 NSCache 可能刚插入就淘汰。仅给正在循环的动作保留引用，
+    // 让第二轮起不再重复解压、缩放和处理白边。单次动作、视线定格不需要。
+    BOOL loop = !self.animationSuspended && !self.oneShot && !self.microActive &&
+        self.lookDirection < 0 && row == self.rowIndex && frame >= 0 && frame < 8;
+    NSUInteger index = row == 8 ? 1 : 0;
+    if (loop && _loopFrames[index][frame]) return _loopFrames[index][frame];
     NSNumber *key = @(row * 8 + frame);
     id cached = [self.cellCache objectForKey:key];
-    if (cached) return cached;
-
+    id image = cached ?: [self renderCellForRow:row frame:frame];
+    if (!image) return nil;
+    CGImageRef bitmap = (__bridge CGImageRef)image;
+    NSUInteger bytes = CGImageGetBytesPerRow(bitmap) * CGImageGetHeight(bitmap);
+    if (!cached) [self.cellCache setObject:image forKey:key cost:bytes];
+    if (loop) {
+        NSUInteger limit = self.cellCache.totalCostLimit;
+        if (_loopBytes[0] + _loopBytes[1] + bytes > limit) [self releaseLoopAtIndex:1 - index];
+        if (_loopBytes[index] + bytes <= limit) {
+            _loopFrames[index][frame] = image;
+            _loopBytes[index] += bytes;
+        }
+    }
+    return image;
+}
+- (id)renderCellForRow:(NSInteger)row frame:(NSInteger)frame {
     NSRect target = NSInsetRect(self.bounds, 2, 0);
     NSSize pointSize = target.size;
     if (pointSize.width <= 0 || pointSize.height <= 0) return nil;
@@ -676,10 +781,7 @@ static double BreathRange(double low, double high) {
 
     id cell = (__bridge id)rep.CGImage;
     if (!cell) return nil;
-    id rendered = self.enhancement ? [self.enhancement displayFrame:cell] : cell;
-    [self.cellCache setObject:rendered forKey:key
-        cost:(NSUInteger)(pixelWidth * pixelHeight * 4)];
-    return rendered;
+    return self.enhancement ? [self.enhancement displayFrame:cell] : cell;
 }
 // 只打标记，真正换图交给 AppKit 的显示周期。
 //
@@ -824,6 +926,10 @@ static double BreathRange(double low, double high) {
 }
 - (void)setRowIndex:(NSInteger)value {
     if (_rowIndex == value) return;
+    BOOL switchingWork = self.agentActive &&
+        ((_rowIndex == 7 && value == 8) || (_rowIndex == 8 && value == 7));
+    if (!switchingWork) [self releaseLoopFrames];
+    [self cancelIdleDelay];
     self.pendingAction = nil;
     if (value != 0) [self stopClip];
     _rowIndex = value;

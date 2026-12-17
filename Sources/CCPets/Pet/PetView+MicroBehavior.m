@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
 
 @implementation PetView (MicroBehavior)
 - (void)noteActivity {
+    [self cancelIdleDelay];
     self.pendingAction = nil;
     if ([self.activeClip isEqual:@"sleep"] && ![self playClip:@"wake"]) [self stopClip];
     self.lastActivityTime = CFAbsoluteTimeGetCurrent();
@@ -85,9 +86,12 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
     if (!(scale > 0)) return 1.0;
     return MIN(scale, 10.0);
 }
+- (double)secondsUntilSleep {
+    if (self.lastActivityTime <= 0) return DBL_MAX;
+    return PetSleepDelay * [self boredomScale] - (CFAbsoluteTimeGetCurrent() - self.lastActivityTime);
+}
 - (BOOL)readyForSleep {
-    return self.lastActivityTime > 0 &&
-        CFAbsoluteTimeGetCurrent() - self.lastActivityTime >= PetSleepDelay * [self boredomScale];
+    return [self secondsUntilSleep] <= 0;
 }
 - (double)microIntervalScale {
     NSTimeInterval idle = (CFAbsoluteTimeGetCurrent() - self.lastActivityTime) / [self boredomScale];
@@ -222,11 +226,7 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
             self.pendingAction = request;
             __weak PetView *weakView = self;
             NSArray *cached = [self.gestureCache objectForKey:name];
-            CGSize pixels = CGSizeZero;
-            if (self.enhancement.smooth) {
-                CGFloat scale = self.spriteLayer.contentsScale;
-                pixels = CGSizeMake(ceil(self.spriteCacheSize.width * scale), ceil(self.spriteCacheSize.height * scale));
-            }
+            CGSize pixels = [self clipPixelSize];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                 @autoreleasepool {
                     NSArray *frames = cached ?: [clip decodeFramesForSize:pixels];

@@ -162,8 +162,7 @@ NSImage *LoadPetPlaybackImage(NSString *path, NSSize cellSize, NSInteger rows) {
 
 BOOL PetHasFrameStore(NSImage *sheet) { return objc_getAssociatedObject(sheet, &StoreKey) != nil; }
 
-CGImageRef CopyPetFrame(NSImage *sheet, NSInteger rows, NSInteger row, NSInteger frame) {
-    NSData *data = objc_getAssociatedObject(sheet, &StoreKey);
+static CGImageRef CopyStoredFrame(NSData *data, NSInteger rows, NSInteger row, NSInteger frame) {
     if (!data || row < 0 || row >= rows || frame < 0 || frame >= 8) return NULL;
     const FrameHeader *h = data.bytes;
     if (rows != h->rows) return NULL;
@@ -181,4 +180,46 @@ CGImageRef CopyPetFrame(NSImage *sheet, NSInteger rows, NSInteger row, NSInteger
     CGColorSpaceRelease(space);
     CGDataProviderRelease(provider);
     return tile;
+}
+
+CGImageRef CopyPetFrame(NSImage *sheet, NSInteger rows, NSInteger row, NSInteger frame) {
+    return CopyStoredFrame(objc_getAssociatedObject(sheet, &StoreKey), rows, row, frame);
+}
+
+NSImage *CachedPetFirstFrame(NSImage *sheet, NSString *path, NSInteger rows) {
+    if (rows != 9 && rows != 11) return nil;
+    CGImageRef tile = sheet ? CopyPetFrame(sheet, rows, 0, 0) : NULL;
+    if (!tile && path.length) {
+        NSData *source = ReadBounded(path);
+        if (source.length) tile = CopyStoredFrame(OpenStore(StorePath(path), source, rows), rows, 0, 0);
+    }
+    if (!tile) return nil;
+    NSImage *image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
+    CGImageRelease(tile);
+    return image;
+}
+
+CGImageRef CopyCachedIdleStrip(NSString *path, NSData *source, NSInteger rows, size_t height) {
+    if ((rows != 9 && rows != 11) || !source.length || source.length > MaxBytes || !height || height > 512)
+        return NULL;
+    NSData *data = OpenStore(StorePath(path), source, rows);
+    if (!data) return NULL;
+    size_t cell = (size_t)llround(height * 192.0 / 208.0);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, cell * 8, height, 8, 0, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!ctx) return NULL;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    for (NSInteger i = 0; i < 8; i++) {
+        @autoreleasepool {
+            CGImageRef tile = CopyStoredFrame(data, rows, 0, i);
+            if (!tile) { CGContextRelease(ctx); return NULL; }
+            CGContextDrawImage(ctx, CGRectMake(cell * i, 0, cell, height), tile);
+            CGImageRelease(tile);
+        }
+    }
+    CGImageRef result = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return result;
 }

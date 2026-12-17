@@ -6,9 +6,11 @@
 
 const NSTimeInterval PetFrameInterval = 0.22;
 @interface PetView (TestClock)
+- (void)purgeTransientFrames;
 - (void)nextFrame:(NSTimer *)timer;
 - (void)startBreathAtTime:(CFTimeInterval)time;
 - (void)stopBreathing;
+- (void)resizeLoopFrames;
 @end
 
 static void Save(NSDictionary *config, NSString *path) {
@@ -272,7 +274,10 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
     assert(![layers.sublayers[0] animationForKey:@"breath"]);
     assert([layers.sublayers[4] animationForKey:@"breath"].beginTime == breath.beginTime);
     assert([layers.sublayers[1] animationForKey:@"breath"].beginTime > breath.beginTime);
-    for (int i = 0; i < 7; i++) [view nextFrame:nil];
+    assert(view.idleLayers.ticksUntilMotion == 3);
+    [view.idleLayers skipQuietTicks:2];
+    assert(view.idleLayers.needsGazeDirection);
+    for (int i = 0; i < 5; i++) [view nextFrame:nil];
     assert([layers.sublayers[4] animationForKey:@"blink"]);
     assert([layers.sublayers[4] animationForKey:@"gazeX"] && [layers.sublayers[5] animationForKey:@"gazeY"]);
     assert([layers.sublayers[4] animationForKey:@"blink"].repeatCount ==
@@ -325,9 +330,22 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
     [view purgeFrameCaches];
     assert(![view.gestureCache objectForKey:@"blush"]);
     for (NSString *name in @[@"sleep", @"wake"]) {
+        if ([name isEqual:@"sleep"]) [view.gestureCache setObject:@[] forKey:@"old"];
         assert([view playClip:name]);
+        assert(![view.gestureCache objectForKey:@"old"]);
+        CGImageRef frame = (__bridge CGImageRef)view.activeClipFrames.firstObject;
+        assert(CGImageGetWidth(frame) >= 140 && CGImageGetWidth(frame) < 384);
         [view updateLayer];
         assert(layers.hidden && [view.spriteLayer animationForKey:@"petClip"]);
+        if ([name isEqual:@"sleep"]) {
+            CFTimeInterval start = [view.spriteLayer animationForKey:@"petClip"].beginTime;
+            NSSize original = view.frame.size;
+            [view setFrameSize:NSMakeSize(288, 300)];
+            [view resizeLoopFrames];
+            assert(CGImageGetWidth((__bridge CGImageRef)view.activeClipFrames.firstObject) >= 284);
+            assert([view.spriteLayer animationForKey:@"petClip"].beginTime == start);
+            [view setFrameSize:original];
+        }
         [view startBreathAtTime:CACurrentMediaTime()];
         CAAnimation *sleepBreath = [view.spriteLayer animationForKey:@"breath"];
         if ([name isEqual:@"sleep"]) assert(sleepBreath.duration >= 5.1 && sleepBreath.duration <= 6.6);
@@ -347,12 +365,14 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
 // Simulate pressure at the two points where setContents: used to receive a
 // borrowed frame: immediately on insert and just after a cache hit.
 @interface EvictingFrameCache : NSCache
+@property(nonatomic) NSUInteger insertions;
 @property(nonatomic, weak) id lastInserted;
 @property(nonatomic) BOOL discardOnInsert;
 @end
 
 @implementation EvictingFrameCache
 - (void)setObject:(id)object forKey:(id)key cost:(NSUInteger)cost {
+    self.insertions++;
     self.lastInserted = object;
     if (!self.discardOnInsert) [super setObject:object forKey:key cost:cost];
 }
@@ -400,12 +420,69 @@ static void VerifyFrameLifetime(NSImage *sheet, NSString *path) {
     puts("PetView frame ownership during cache eviction passed");
 }
 
+// 即使 NSCache 每次插入都淘汰，工具开始/结束来回切换也只处理每格一次。
+static void VerifyLoopReuse(NSImage *sheet, NSString *path) {
+    PetView *view = [[PetView alloc] initWithFrame:NSMakeRect(0,0,144,150)
+        sheet:sheet rowCount:9 spritePath:path];
+    EvictingFrameCache *cache = [EvictingFrameCache new];
+    cache.discardOnInsert = YES;
+    cache.totalCostLimit = view.cellCache.totalCostLimit;
+    view.cellCache = cache;
+    NSMutableArray *first = [NSMutableArray array];
+    for (int pass = 0; pass < 40; pass++) {
+        for (NSString *event in @[@"PreToolUse", @"UserPromptSubmit"]) {
+            [view handleAgentEvent:event tool:@"Edit" failed:NO];
+            for (int frame = 0; frame < 6; frame++) @autoreleasepool {
+                view.frameIndex = frame;
+                [view updateLayer];
+                NSUInteger index = (view.rowIndex == 7 ? 0 : 6) + frame;
+                if (!pass) [first addObject:view.spriteLayer.contents];
+                else assert(view.spriteLayer.contents == first[index]);
+            }
+            [view purgeTransientFrames];
+        }
+    }
+    assert(cache.insertions == 12);
+    [view purgeFrameCaches];
+    [view updateLayer];
+    assert(cache.insertions == 13 && view.spriteLayer.contents != first.lastObject);
+    [view setAnimationSuspended:YES];
+    [view setAnimationSuspended:NO];
+    [view updateLayer];
+    assert(cache.insertions == 14);
+    [view resetAgentToIdle];
+    [view updateLayer];
+    [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+    [view updateLayer];
+    assert(cache.insertions == 15);
+    [view setFrameSize:NSMakeSize(284, 300)];
+    [view updateLayer];
+    assert(cache.insertions == 16);
+    assert(CGImageGetWidth((__bridge CGImageRef)view.spriteLayer.contents) == 280);
+    // 预算不够时当前行优先。上一行应在切回后重新生成。
+    [view purgeFrameCaches];
+    cache.totalCostLimit = 400 * 1024;
+    for (NSString *event in @[@"UserPromptSubmit", @"PreToolUse", @"UserPromptSubmit"]) {
+        [view handleAgentEvent:event tool:@"Edit" failed:NO];
+        [view updateLayer];
+    }
+    assert(cache.insertions == 19);
+    puts("480 work frames reused under forced eviction, release and size limits passed");
+}
+
 // Verify native pixel parity and stable stationary regions after scaling and edge filtering.
 static void VerifyFrameStore(NSString *path) {
     assert(PreparePetFrames(path, 9));
     NSImage *packed = LoadPetPlaybackImage(path, NSMakeSize(140,150), 9);
     assert(PetHasFrameStore(packed));
+    NSImage *preview = CachedPetFirstFrame(packed, nil, 9);
+    assert(preview.size.width == 384 && preview.size.height == 416);
+    NSImage *diskPreview = CachedPetFirstFrame(nil, path, 9);
+    assert(diskPreview && NSEqualSizes(preview.size, diskPreview.size));
+    assert(!CachedPetFirstFrame(packed, nil, 11));
+    assert(!CachedPetFirstFrame(nil, nil, 9));
     VerifyFrameLifetime(packed, path);
+    VerifyLoopReuse(packed, path);
     assert(!CopyPetFrame(packed, 11, 0, 0) && !CopyPetFrame(packed, 9, -1, 0));
     assert(!CopyPetFrame(packed, 9, 0, 8) && !CopyPetFrame(packed, 9, 9, 0));
     NSImage *original = [[NSImage alloc] initWithContentsOfFile:path];

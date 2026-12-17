@@ -19,6 +19,7 @@ const NSTimeInterval PetFrameInterval = 0.22;
 @implementation MeasuredPet
 - (void)nextFrame:(NSTimer *)timer {
     self.ticks++;
+    if (getenv("CC_PETS_EVICT_TEST")) [self.cellCache removeAllObjects];
     [super nextFrame:timer];
 }
 - (void)updateLayer {
@@ -128,6 +129,20 @@ int main(int argc, const char **argv) {
         start = Read(view);
         Pump(seconds);
         Report("warm-action", base, start, view);
+        if (getenv("CC_PETS_EVICT_TEST")) {
+            [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+            Pump(1.6);
+            start = Read(view);
+            Pump(seconds);
+            Report("thinking", base, start, view);
+            start = Read(view);
+            for (int i = 0; i < 16; i++) {
+                [view handleAgentEvent:i%2 ? @"UserPromptSubmit" : @"PreToolUse" tool:@"Edit" failed:NO];
+                Pump(0.27);
+            }
+            Report("switches", base, start, view);
+            [view resetAgentToIdle];
+        }
         [view playRow:0 throughFrame:5 oneShot:NO];
         if (view.enhancement.idleActions.count) {
             // Exercise the actual random-action path, selecting one eligible strip at a time.

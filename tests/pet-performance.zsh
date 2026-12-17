@@ -1,5 +1,6 @@
 #!/bin/zsh
 # Run with zsh tests/pet-performance.zsh [sheet [rows [seconds-per-phase]]]
+# Set CC_PETS_EVICT_TEST=1 to discard NSCache entries on every tick and time work transitions.
 set -eu
 root="${0:A:h:h}"
 sheet="${1:-$root/Sources/CCPets/Resources/ByteMochi/spritesheet.webp}"

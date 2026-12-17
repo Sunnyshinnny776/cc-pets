@@ -1,4 +1,5 @@
 #import "CCPetsMenuBarPanel.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsStatusItem.h"
 #import "CCPetsMenuBarSummary.h"
 #import "CCPetsGlassView.h"
@@ -320,6 +321,10 @@ static NSString *ResetText(id value) {
 - (CCPetsMenuBarRow *)headerRow:(NSDictionary *)snapshot {
     NSImage *sheet = [snapshot[@"sheet"] isKindOfClass:NSImage.class] ? snapshot[@"sheet"] : nil;
     NSInteger rowCount = MAX(1, [snapshot[@"rowCount"] integerValue]);
+    NSImage *first = CachedPetFirstFrame(sheet, nil, rowCount);
+    NSImage *image = first ?: sheet;
+    NSSize cell = first ? first.size : NSMakeSize(sheet.size.width / 8.0, sheet.size.height / rowCount);
+    NSRect source = NSMakeRect(0, image.size.height - cell.height, cell.width, cell.height);
     NSString *name = [snapshot[@"name"] isKindOfClass:NSString.class] ? snapshot[@"name"] : @"CC Pets";
     NSString *status = [snapshot[@"status"] isKindOfClass:NSString.class] ? snapshot[@"status"] : @"";
     NSColor *statusColor = [snapshot[@"statusColor"] isKindOfClass:NSColor.class]
@@ -327,12 +332,10 @@ static NSString *ResetText(id value) {
     NSUInteger approvals = [snapshot[@"approvals"] unsignedIntegerValue];
     return [self rowWithHeight:50 drawer:^(NSRect bounds, BOOL hovered) {
         CGFloat x = RowInset;
-        if (sheet) {
-            // 精灵图 8 列；第一行第一格是默认待机帧。翻转视图里按图片自身坐标取格子。
-            NSSize cell = NSMakeSize(sheet.size.width / 8.0, sheet.size.height / rowCount);
+        if (image) {
             CGFloat height = 40, width = height * cell.width / MAX(1, cell.height);
-            [sheet drawInRect:NSMakeRect(x - 4, NSMidY(bounds) - height / 2.0, width, height)
-                fromRect:NSMakeRect(0, sheet.size.height - cell.height, cell.width, cell.height)
+            [image drawInRect:NSMakeRect(x - 4, NSMidY(bounds) - height / 2.0, width, height)
+                fromRect:source
                 operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
             x += width;
         }

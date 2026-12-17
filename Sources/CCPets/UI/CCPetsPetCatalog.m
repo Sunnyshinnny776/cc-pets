@@ -1,10 +1,15 @@
 #import "CCPetsPetCatalog.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsCatalogModel.h"
 #import "CCPetsFormBuilder.h"
 #import "CCPetsL10n.h"
 #import "CCPetsPetStore.h"
 #import "CCPetsUIStyle.h"
 #import <ImageIO/ImageIO.h>
+#import <sys/mman.h>
+#import <unistd.h>
+#import <errno.h>
+#import <fcntl.h>
 
 NSNotificationName const CCPetsCatalogDidInstallNotification = @"CCPetsCatalogDidInstall";
 
@@ -50,14 +55,117 @@ static NSString *PetCredit(NSDictionary *pet) {
     return [parts componentsJoinedByString:@" · "];
 }
 
-// 解码整张精灵图并给出行数。cellPixels 为 0 时用原尺寸，否则缩到每格大约这么高。
-static CGImageRef CreateSheet(NSData *data, CGFloat cellPixels, NSInteger *rows) {
+// ImageIO 对大 WebP 即使取缩略图也会临时展开整张 RGBA。仅对这种大图让自带
+// CLI 处理，只传压缩数据和显示尺寸的像素。子进程结束时一起归还解码器的工作区。
+static size_t PreviewWidth(size_t pixels) { return 8 * (size_t)llround(pixels * 192.0 / 208.0); }
+
+int CCPetsDecodePreview(int rows, int pixels, BOOL firstRow) {
+    if ((rows != 9 && rows != 11) || pixels < 1 || pixels > 260) return 2;
+    const NSUInteger limit = 64 * 1024 * 1024;
+    NSMutableData *input = [NSMutableData data];
+    while (input.length <= limit) {
+        @autoreleasepool {
+            NSData *chunk = [NSFileHandle.fileHandleWithStandardInput readDataUpToLength:65536 error:NULL];
+            if (!chunk.length) break;
+            [input appendData:chunk];
+        }
+    }
+    if (!input.length || input.length > limit) return 1;
+    CGImageSourceRef reader = CGImageSourceCreateWithData((__bridge CFDataRef)input, NULL);
+    if (!reader) return 1;
+    NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(reader, 0, NULL));
+    size_t w = [info[(id)kCGImagePropertyPixelWidth] unsignedLongValue];
+    size_t h = [info[(id)kCGImagePropertyPixelHeight] unsignedLongValue];
+    CGImageRef original = w && h && w <= 24 * 1024 * 1024 / h ? CGImageSourceCreateImageAtIndex(reader, 0,
+        (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache: @NO}) : NULL;
+    CFRelease(reader);
+    if (!original) return 1;
+    size_t width = PreviewWidth(pixels), height = firstRow ? pixels : rows * pixels;
+    NSMutableData *rgba = [NSMutableData dataWithLength:width * height * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(rgba.mutableBytes, width, height, 8, width * 4, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, (CGFloat)height - rows * pixels, width, rows * pixels), original);
+        CGContextRelease(ctx);
+    }
+    CGImageRelease(original);
+    return ctx && [NSFileHandle.fileHandleWithStandardOutput writeData:rgba error:NULL] ? 0 : 1;
+}
+
+static CGImageRef CopyLargePreview(NSData *data, NSInteger rows, NSInteger pixels, BOOL firstRow) {
+    // 像素长度已知，直接写进独立映射。避免 readDataToEndOfFile 扩容多次，
+    // 也让最后一帧释放时可以立即归还整块内存。
+    size_t width = PreviewWidth(pixels), height = firstRow ? pixels : pixels * rows;
+    size_t length = width * height * 4;
+    void *buffer = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (buffer == MAP_FAILED) return NULL;
+    NSTask *task = [NSTask new];
+    task.executableURL = NSBundle.mainBundle.executableURL;
+    task.arguments = @[@"--decode-pet-preview", @(rows).stringValue, @(pixels).stringValue,
+        firstRow ? @"idle" : @"sheet"];
+    NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
+    task.standardInput = input;
+    task.standardOutput = output;
+    if (![task launchAndReturnError:NULL]) {
+        munmap(buffer, length);
+        return NULL;
+    }
+    __weak NSTask *weakTask = task;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC),
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSTask *running = weakTask;
+            if (running.running) [running terminate];
+        });
+    // 子进程先消费完输入再输出，关闭写端即表示图像结束。
+    fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1);
+    BOOL written = [input.fileHandleForWriting writeData:data error:NULL];
+    [input.fileHandleForWriting closeFile];
+    int fd = output.fileHandleForReading.fileDescriptor;
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t n = read(fd, (uint8_t *)buffer + offset, length - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        offset += (size_t)n;
+    }
+    [output.fileHandleForReading closeFile];
+    [task waitUntilExit];
+    NSData *rgba = [[NSData alloc] initWithBytesNoCopy:buffer length:length
+        deallocator:^(void *bytes, NSUInteger count) { munmap(bytes, count); }];
+    if (!written || task.terminationStatus || offset != length) return NULL;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)rgba);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast, provider, NULL, NO, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+    return image;
+}
+
+static CGImageRef CreateSheet(NSData *data, CGFloat cellPixels, NSInteger *rows, BOOL firstRow) {
+    if (!data.length) return NULL;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!source) return NULL;
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     size_t width = [properties[(NSString *)kCGImagePropertyPixelWidth] unsignedLongValue];
     size_t height = [properties[(NSString *)kCGImagePropertyPixelHeight] unsignedLongValue];
-    NSInteger rowCount = CCPetsCatalogSheetRowCount(width, height);
+    NSInteger rowCount = rows && (*rows == 9 || *rows == 11) ? *rows : CCPetsCatalogSheetRowCount(width, height);
+    if (!width || !height || width > 24 * 1024 * 1024 / height || data.length > 64 * 1024 * 1024) {
+        CFRelease(source);
+        return NULL;
+    }
+    if (width * height >= 4 * 1024 * 1024 && height > rowCount * cellPixels &&
+        cellPixels > 0 && cellPixels <= 260 && !NSThread.isMainThread) {
+        CGImageRef preview = CopyLargePreview(data, rowCount, (NSInteger)cellPixels, firstRow);
+        if (preview) {
+            CFRelease(source);
+            *rows = firstRow ? 1 : rowCount;
+            return preview;
+        }
+    }
     CGImageRef sheet = NULL;
     if (cellPixels > 0 && height > rowCount * cellPixels) {
         NSDictionary *options = @{
@@ -95,28 +203,52 @@ static NSImage *FirstFrame(CGImageRef sheet, NSInteger rows) {
     return image;
 }
 
-// preview.webp 是一行若干帧（每格 192×208）。铺进 8 格宽的画布，和整张精灵图同一种布局，
-// CCPetsSpriteView 才能按「1 行 × 8 格」去切。
-static CGImageRef CreateStripSheet(NSData *data) {
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+// 卡片只播放第一行。将缩略条或 9/11 行精灵图的首行重画进独立位图，
+// 避免裁切出的 CGImage 持有整张精灵图，也不在每个悬停事件里重新解码。
+static CGImageRef CreateCardStrip(NSData *data, BOOL thumbnail, NSInteger rows) {
+    if (thumbnail) rows = 1;
+    CGImageRef source = NULL;
+    if (thumbnail) {
+        CGImageSourceRef reader = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (!reader) return NULL;
+        NSDictionary *options = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @(8 * CardCellPixels)};
+        source = CGImageSourceCreateThumbnailAtIndex(reader, 0, (__bridge CFDictionaryRef)options);
+        CFRelease(reader);
+    } else {
+        source = CreateSheet(data, CardCellPixels, &rows, YES);
+        if (rows == 1) return source;
+    }
     if (!source) return NULL;
-    CGImageRef strip = CGImageSourceCreateImageAtIndex(source, 0, NULL);
-    CFRelease(source);
-    if (!strip) return NULL;
-    size_t width = CGImageGetWidth(strip), height = CGImageGetHeight(strip);
-    size_t cell = (size_t)llround(height * 192.0 / 208.0);
-    CGContextRef context = NULL;
-    if (cell && width >= cell) {
+    CGFloat w = CGImageGetWidth(source), h = CGImageGetHeight(source);
+    CGFloat columns = thumbnail ? round(w * 208 / (h * 192)) : 8;
+    size_t height = (size_t)MIN(CardCellPixels, h / rows);
+    size_t width = (size_t)llround(height * 192.0 / 208.0) * 8;
+    CGContextRef ctx = NULL;
+    if (columns >= 1 && columns <= 8 && width && height) {
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        context = CGBitmapContextCreate(NULL, cell * 8, height, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        ctx = CGBitmapContextCreate(NULL, width, height, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
         CGColorSpaceRelease(space);
     }
-    if (context) CGContextDrawImage(context, CGRectMake(0, 0, width, height), strip);
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, (1.0 - rows) * height, columns * width / 8, height * rows), source);
+    }
+    CGImageRelease(source);
+    if (!ctx) return NULL;
+    CGImageRef result = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return result;
+}
+
+NSImage *CCPetsInstalledPetPreview(NSString *path, NSInteger rowCount) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+    CGImageRef strip = CopyCachedIdleStrip(path, data, rowCount, CardCellPixels);
+    if (!strip) strip = CreateCardStrip(data, NO, rowCount);
+    if (!strip) return nil;
+    NSImage *image = [[NSImage alloc] initWithCGImage:strip size:NSZeroSize];
     CGImageRelease(strip);
-    if (!context) return NULL;
-    CGImageRef sheet = CGBitmapContextCreateImage(context);
-    CGContextRelease(context);
-    return sheet;
+    return image;
 }
 
 static BOOL ResponseOK(NSData *data, NSURLResponse *response, NSError *error) {
@@ -285,6 +417,7 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     self.hovering = NO;
     self.sprite.playing = NO;
     self.sprite.hidden = YES;
+    [self.sprite setSheet:nil rowCount:1];
     self.preview.hidden = NO;
 }
 
@@ -295,7 +428,7 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     self.task = nil;
     self.slug = nil;
     [self stopHover];
-    [self.sprite setSheet:nil rowCount:1];
+    self.preview.image = nil;
 }
 
 - (void)setSelected:(BOOL)selected {
@@ -536,11 +669,11 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
 @property(nonatomic, copy) NSString *currentID;
 @property(nonatomic) NSMutableSet<NSString *> *installing;
 @property(nonatomic) NSMutableDictionary<NSString *, NSString *> *failures;
-@property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *rowCounts;
 @property(nonatomic) NSURLSession *session;
-// 三级缓存：首帧（小，留得多）、退回整张精灵图时的原始数据（按字节计）、悬停播放用的图（只留一两页）。
+@property(nonatomic) NSURLSession *thumbnailSession;
+@property(nonatomic) NSURLSessionDataTask *detailTask;
+@property(nonatomic) NSUInteger previewGeneration;
 @property(nonatomic) NSCache<NSString *, NSImage *> *frames;
-@property(nonatomic) NSCache<NSString *, NSData *> *sheetData;
 @property(nonatomic) NSCache<NSString *, NSImage *> *hoverSheets;
 @property(nonatomic) BOOL loading;
 @property(nonatomic) BOOL visible;
@@ -552,13 +685,12 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     if (!(self = [super init])) return nil;
     _installing = [NSMutableSet set];
     _failures = [NSMutableDictionary dictionary];
-    _rowCounts = [NSMutableDictionary dictionary];
     _frames = [NSCache new];
-    _frames.countLimit = 400;
-    _sheetData = [NSCache new];
-    _sheetData.totalCostLimit = 48 * 1024 * 1024;
+    _frames.countLimit = 3 * PageSize;
+    _frames.totalCostLimit = 6 * 1024 * 1024;
     _hoverSheets = [NSCache new];
-    _hoverSheets.countLimit = 2 * PageSize;
+    _hoverSheets.countLimit = PageSize;
+    _hoverSheets.totalCostLimit = 16 * 1024 * 1024;
     _tasks = [NSHashTable weakObjectsHashTable];
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.defaultSessionConfiguration;
     config.HTTPMaximumConnectionsPerHost = 6;
@@ -569,8 +701,13 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
         directoryURL:[NSURL fileURLWithPath:[CCPetsPetStoreCacheDirectory() stringByAppendingPathComponent:@"petdex-previews"]
             isDirectory:YES]];
     NSOperationQueue *queue = [NSOperationQueue new];
-    queue.maxConcurrentOperationCount = 3;
+    // HTTP 仍可并发，但整图解码的峰值不再叠加。
+    queue.maxConcurrentOperationCount = 1;
     _session = [NSURLSession sessionWithConfiguration:config delegate:nil delegateQueue:queue];
+    // 大图串行解码时，普通小图仍能完成下载和显示。
+    NSOperationQueue *small = [NSOperationQueue new];
+    small.maxConcurrentOperationCount = 2;
+    _thumbnailSession = [NSURLSession sessionWithConfiguration:config delegate:nil delegateQueue:small];
 
     _search = [NSSearchField new];
     _search.placeholderString = L(@"Search by pet name or creator");
@@ -702,6 +839,7 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_session invalidateAndCancel];
+    [_thumbnailSession invalidateAndCancel];
 }
 
 - (void)show {
@@ -713,9 +851,20 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
 
 - (void)pausePreviews {
     self.visible = NO;
+    self.previewGeneration++;
+    [self.detailTask cancel];
+    self.detailTask = nil;
     [self.popover close];
+    self.detail = nil;
+    self.popover = nil;
     for (NSURLSessionTask *task in self.tasks.allObjects) [task cancel];
     [self.tasks removeAllObjects];
+    for (CCPetsCatalogItem *item in self.collectionView.visibleItems) {
+        [item stopHover];
+        item.preview.image = nil;
+    }
+    [self.frames removeAllObjects];
+    [self.hoverSheets removeAllObjects];
 }
 
 #pragma mark 数据
@@ -1091,60 +1240,43 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     item.tile.menu = menu;
 }
 
-// 卡片预览：先取网站卡片用的小图；拿不到再退回整张精灵图。结果写进缓存，完成后在主线程回调。
+// 预取只缓存首帧，大图回退和详情共用原有磁盘缓存。离开页面后晚到的任务不能再回填。
 - (NSURLSessionDataTask *)fetchPreviewForPet:(NSDictionary *)pet priority:(float)priority
                                    completion:(void (^)(void))completion {
-    NSURLRequest *request = CCPetsPetdexThumbnailRequest(pet);
-    if (!request) return [self fetchSheetPreviewForPet:pet priority:priority completion:completion];
-    NSString *slug = pet[@"slug"];
-    __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
-        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
-        CGImageRef sheet = ResponseOK(data, response, error) ? CreateStripSheet(data) : NULL;
-        NSImage *frame = sheet ? FirstFrame(sheet, 1) : nil;
-        NSImage *strip = frame ? [[NSImage alloc] initWithCGImage:sheet size:NSZeroSize] : nil;
-        if (sheet) CGImageRelease(sheet);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) catalog = weakSelf;
-            if (!catalog) return;
-            if (!frame) {
-                [catalog fetchSheetPreviewForPet:pet priority:priority completion:completion];
-                return;
-            }
-            [catalog.frames setObject:frame forKey:slug];
-            [catalog.hoverSheets setObject:strip forKey:slug];
-            catalog.rowCounts[slug] = @1;
-            if (completion) completion();
-        });
-    }];
-    task.priority = priority;
-    [self.tasks addObject:task];
-    [task resume];
-    return task;
+    return [self fetchPreviewForPet:pet thumbnail:YES priority:priority completion:completion];
 }
-
-- (NSURLSessionDataTask *)fetchSheetPreviewForPet:(NSDictionary *)pet priority:(float)priority
-                                        completion:(void (^)(void))completion {
-    NSURLRequest *request = CCPetsPetdexPreviewRequest(pet);
+- (NSURLSessionDataTask *)fetchPreviewForPet:(NSDictionary *)pet thumbnail:(BOOL)thumbnail
+                                   priority:(float)priority completion:(void (^)(void))completion {
+    if (!self.visible) return nil;
+    NSURLRequest *request = thumbnail ? CCPetsPetdexThumbnailRequest(pet) : nil;
+    if (!request) {
+        if (priority == NSURLSessionTaskPriorityLow) return nil;
+        thumbnail = NO;
+        request = CCPetsPetdexPreviewRequest(pet);
+    }
     if (!request) return nil;
     NSString *slug = pet[@"slug"];
+    NSUInteger generation = self.previewGeneration;
     __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
+    NSURLSession *session = thumbnail ? self.thumbnailSession : self.session;
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request
         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (!ResponseOK(data, response, error)) return;
-        NSInteger rows = 9;
-        CGImageRef sheet = CreateSheet(data, CardCellPixels, &rows);
-        if (!sheet) return;
-        NSImage *frame = FirstFrame(sheet, rows);
-        CGImageRelease(sheet);
-        if (!frame) return;
+        if (error.code == NSURLErrorCancelled || !weakSelf) return;
+        CGImageRef strip = ResponseOK(data, response, error) ? CreateCardStrip(data, thumbnail, 0) : NULL;
+        NSImage *frame = strip ? FirstFrame(strip, 1) : nil;
+        NSUInteger cost = strip ? CGImageGetBytesPerRow(strip) * CGImageGetHeight(strip) : 0;
+        NSImage *sheet = frame && completion ? [[NSImage alloc] initWithCGImage:strip size:NSZeroSize] : nil;
+        if (strip) CGImageRelease(strip);
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) catalog = weakSelf;
-            if (!catalog) return;
-            [catalog.frames setObject:frame forKey:slug];
-            [catalog.sheetData setObject:data forKey:slug cost:data.length];
-            catalog.rowCounts[slug] = @(rows);
+            if (!catalog.visible || generation != catalog.previewGeneration) return;
+            if (!frame) {
+                if (thumbnail && priority != NSURLSessionTaskPriorityLow)
+                    [catalog fetchPreviewForPet:pet thumbnail:NO priority:priority completion:completion];
+                return;
+            }
+            [catalog.frames setObject:frame forKey:slug cost:cost / 8];
+            if (sheet) [catalog.hoverSheets setObject:sheet forKey:slug cost:cost];
             if (completion) completion();
         });
     }];
@@ -1162,47 +1294,28 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     }
 }
 
-// 悬停时播待机动画。小图取回时已经铺好画布；退回整张精灵图的，从缓存的原始数据现解。
 - (void)startHoverForItem:(CCPetsCatalogItem *)item {
+    if (!self.visible || !item.slug) return;
     NSString *slug = item.slug;
     item.hovering = YES;
     NSImage *sheet = [self.hoverSheets objectForKey:slug];
-    NSInteger rows = self.rowCounts[slug].integerValue ?: 9;
     if (sheet) {
-        [item.sprite setSheet:sheet rowCount:rows];
+        [item.sprite setSheet:sheet rowCount:1];
         item.sprite.state = @"idle";
         item.sprite.hidden = NO;
         item.preview.hidden = YES;
         item.sprite.playing = YES;
         return;
     }
-    NSData *data = [self.sheetData objectForKey:slug];
+    NSDictionary *pet = self.petsBySlug[slug];
+    if (!pet || (item.task && item.task.state == NSURLSessionTaskStateRunning)) return;
     __weak typeof(self) weakSelf = self;
     __weak CCPetsCatalogItem *weakItem = item;
-    if (!data) {
-        // 播放用的图被缓存挤掉了：重新取一次（磁盘缓存命中，很快），回来还停在卡片上就播。
-        NSDictionary *pet = self.petsBySlug[slug];
-        if (!pet || item.task.state == NSURLSessionTaskStateRunning) return;
-        item.task = [self fetchPreviewForPet:pet priority:NSURLSessionTaskPriorityHigh completion:^{
-            CCPetsCatalogItem *target = weakItem;
-            if (target.hovering && [target.slug isEqual:slug] && [weakSelf.hoverSheets objectForKey:slug]) {
-                [weakSelf startHoverForItem:target];
-            }
-        }];
-        return;
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSInteger decodedRows = 9;
-        CGImageRef image = CreateSheet(data, CardCellPixels, &decodedRows);
-        if (!image) return;
-        NSImage *decoded = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
-        CGImageRelease(image);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf.hoverSheets setObject:decoded forKey:slug];
-            CCPetsCatalogItem *target = weakItem;
-            if (target.hovering && [target.slug isEqual:slug]) [weakSelf startHoverForItem:target];
-        });
-    });
+    item.task = [self fetchPreviewForPet:pet priority:NSURLSessionTaskPriorityHigh completion:^{
+        CCPetsCatalogItem *target = weakItem;
+        if (target.hovering && [target.slug isEqual:slug] && [weakSelf.hoverSheets objectForKey:slug])
+            [weakSelf startHoverForItem:target];
+    }];
 }
 
 #pragma mark 详情
@@ -1233,44 +1346,36 @@ static CCPetsCardView *SkeletonBar(CGFloat width, CGFloat height) {
     [self loadDetailSheet:pet into:detail];
 }
 
-// 详情里的大图按原尺寸解码，只在弹出时解一张，不进缓存。
+// 详情控件高 130pt，按显示器倍率解码；关闭弹窗即取消，过期结果不交给新弹窗。
 - (void)loadDetailSheet:(NSDictionary *)pet into:(CCPetsCatalogDetail *)detail {
-    NSString *slug = pet[@"slug"];
-    __weak CCPetsCatalogDetail *weakDetail = detail;
-    void (^decode)(NSData *) = ^(NSData *data) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSInteger rows = 9;
-            CGImageRef image = CreateSheet(data, 0, &rows);
-            NSImage *sheet = image ? [[NSImage alloc] initWithCGImage:image size:NSZeroSize] : nil;
-            if (image) CGImageRelease(image);
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakDetail setSheet:sheet rowCount:rows]; });
-        });
-    };
-    NSData *cached = [self.sheetData objectForKey:slug];
-    if (cached) {
-        decode(cached);
-        return;
-    }
+    [self.detailTask cancel];
     NSURLRequest *request = CCPetsPetdexPreviewRequest(pet);
     if (!request) {
         [detail setSheet:nil rowCount:9];
         return;
     }
+    CGFloat target = 130 * MAX(1, self.collectionView.window.backingScaleFactor);
+    __weak CCPetsCatalogDetail *weakDetail = detail;
     __weak typeof(self) weakSelf = self;
-    [[self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        BOOL ok = !error && data.length && [response isKindOfClass:NSHTTPURLResponse.class]
-            && ((NSHTTPURLResponse *)response).statusCode == 200;
-        if (!ok) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakDetail setSheet:nil rowCount:9]; });
-            return;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.sheetData setObject:data forKey:slug cost:data.length]; });
-        decode(data);
-    }] resume];
+    self.detailTask = [self.session dataTaskWithRequest:request completionHandler:^(NSData *data,
+        NSURLResponse *response, NSError *error) {
+        if (!weakDetail || error.code == NSURLErrorCancelled) return;
+        NSInteger rows = 0;
+        CGImageRef image = ResponseOK(data, response, error) ? CreateSheet(data, target, &rows, NO) : NULL;
+        NSImage *sheet = image ? [[NSImage alloc] initWithCGImage:image size:NSZeroSize] : nil;
+        if (image) CGImageRelease(image);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (weakSelf.detail == weakDetail) [weakDetail setSheet:sheet rowCount:rows];
+        });
+    }];
+    self.detailTask.priority = NSURLSessionTaskPriorityHigh;
+    [self.detailTask resume];
 }
 
 - (void)popoverDidClose:(NSNotification *)notification {
     if (notification.object == self.popover) {
+        [self.detailTask cancel];
+        self.detailTask = nil;
         self.popover = nil;
         self.detail = nil;
     }

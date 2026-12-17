@@ -38,6 +38,9 @@
 // 下一次换图走一次短淡入淡出。进出微动那一下是硬切，加这一下过渡就不突兀了。
 @property BOOL fadeNextContents;
 @property NSInteger microCountdown;
+@property NSInteger quietTicks;
+- (void)cancelIdleDelay;
+- (CGSize)clipPixelSize;
 @property NSMutableDictionary<NSString *, NSNumber *> *nextActionTimes;
 // 最后一次"有事发生"的时间：agent 事件、鼠标交互、拖动都算。无聊曲线按它算。
 //
@@ -82,6 +85,7 @@
 @interface PetView (MicroBehavior)
 - (void)noteActivity;
 - (BOOL)readyForSleep;
+- (double)secondsUntilSleep;
 - (void)restoreLastActivity;
 - (void)bumpExertion;
 - (NSInteger)exertionLevel;
