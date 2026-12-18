@@ -58,6 +58,7 @@ void STPreview(NSString *out, STSheet *original, STSheet *sheet, NSDictionary *c
                NSArray *times, BOOL newPet, BOOL showRows);
 void STClipGIF(NSString *out, NSString *name, NSArray<STImage *> *frames, NSArray *durations, BOOL smooth);
 NSDictionary *STPlan(NSString *out, NSString *name, STSheet *sheet, NSUInteger rows, NSDictionary *opts);
+void STCheckPlan(NSDictionary *opts, NSDictionary *origin, NSDictionary *config);
 NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDictionary *opts);
 BOOL STOrganic(NSString *kind);
 BOOL STIsState(NSString *name);

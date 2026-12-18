@@ -44,8 +44,71 @@ BOOL STIsState(NSString *name) {
     return [@[ @"idle", @"sleep", @"wake", @"standby", @"resume" ] containsObject:name];
 }
 
+static void ValidateFeatures(NSArray *features) {
+    STRequire([features isKindOfClass:NSArray.class], @"Expected a list of plan features");
+    NSArray *motions = @[ @"blink", @"twitch", @"swish", @"spin", @"sway", @"pulse" ];
+    NSArray *single = @[ @"rows", @"standby", @"resume", @"layered", @"gaze" ];
+    NSCountedSet *counts = [[NSCountedSet alloc] initWithArray:features];
+    NSUInteger layers = 0;
+    for (NSString *key in counts) {
+        if ([motions containsObject:key])
+            layers += [counts countForObject:key];
+        else if (![single containsObject:key] || [counts countForObject:key] != 1)
+            STFail(@"Unknown or repeated plan feature: %@", key);
+    }
+    if ([counts containsObject:@"layered"]) layers++; // Static body
+    if ([counts containsObject:@"gaze"] && ![counts containsObject:@"blink"]) layers++;
+    STRequire(layers <= 8, @"Planned features require more than 8 layers");
+    STRequire(![counts containsObject:@"resume"] || [counts containsObject:@"standby"],
+              @"Plan standby together with resume");
+}
+
+// Compare the finalized package with the original selections, independently of edits to clips.json.
+void STCheckPlan(NSDictionary *opts, NSDictionary *origin, NSDictionary *config) {
+    NSString *path = STPath(opts[@"plan"], @"jobs.json");
+    NSDictionary *jobs = [NSJSONSerialization JSONObjectWithData:STRead(path, 1024 * 1024) options:0 error:NULL];
+    STRequire([jobs isKindOfClass:NSDictionary.class] && [jobs[@"actions"] isKindOfClass:NSDictionary.class] &&
+                  [jobs[@"rows"] isKindOfClass:NSArray.class],
+              @"Invalid plan jobs.json");
+    STRequire(origin[@"new"] ? [origin[@"name"] isEqual:jobs[@"name"]] && !jobs[@"sourceSha256"]
+                             : [origin[@"sha256"] isEqual:jobs[@"sourceSha256"]],
+              @"Plan source does not match build input");
+    STRequire([jobs[@"rows"] count] == [config[@"rows"] unsignedIntegerValue], @"Plan row count mismatch");
+    STRequire([jobs[@"kind"] isEqual:opts[@"kind"]], @"Use the same --kind as the plan");
+    STRequire([jobs[@"personality"] isEqual:opts[@"personality"] ?: @"balanced"],
+              @"Use the same --personality as the plan");
+    NSArray *features = jobs[@"features"] ?: @[];
+    ValidateFeatures(features);
+    NSDictionary *clips = config[@"clips"];
+    NSMutableArray *missing = [NSMutableArray array];
+    for (NSString *key in jobs[@"actions"]) {
+        STRequire(CCPetsValidActionName(key) && !STIsState(key), @"Invalid action in plan");
+        if (!clips[key]) [missing addObject:[@"clip:" stringByAppendingString:key]];
+    }
+    NSCountedSet *available = [NSCountedSet set];
+    if (opts[@"rows"]) [available addObject:@"rows"];
+    if (clips[@"standby"] || clips[@"sleep"]) [available addObject:@"standby"];
+    if (clips[@"resume"] || clips[@"wake"]) [available addObject:@"resume"];
+    if ([config[@"behavior"][@"motion"] isEqual:@"layered"]) [available addObject:@"layered"];
+    for (NSDictionary *part in config[@"idleLayers"][@"parts"]) {
+        [available addObject:part[@"motion"]];
+        if ([part[@"gaze"] boolValue]) [available addObject:@"gaze"];
+    }
+    for (NSString *key in features) {
+        if ([available containsObject:key])
+            [available removeObject:key];
+        else
+            [missing addObject:[@"feature:" stringByAppendingString:key]];
+    }
+    if (missing.count)
+        STFail(@"Missing planned items: %@", [[missing sortedArrayUsingSelector:@selector(compare:)]
+                                                componentsJoinedByString:@", "]);
+}
+
 NSDictionary *STPlan(NSString *out, NSString *name, STSheet *sheet, NSUInteger rows, NSDictionary *opts) {
     NSString *kind = opts[@"kind"], *personality = opts[@"personality"] ?: @"balanced";
+    NSArray *features = opts[@"features"] ?: @[];
+    ValidateFeatures(features);
     NSDictionary *guides = @{
         @"creature" : @[
             @"Use only visible anatomy. Keep contact points grounded.", @"rest", @"rouse",
@@ -141,14 +204,25 @@ NSDictionary *STPlan(NSString *out, NSString *name, STSheet *sheet, NSUInteger r
         entry[@"durationsMs"] = times;
         timings[key] = entry;
     }
+    NSMutableDictionary *states = [NSMutableDictionary dictionary];
+    for (NSString *key in @[ @"standby", @"resume" ]) {
+        if (![features containsObject:key]) continue;
+        NSArray *times = [key isEqual:@"standby"] ? @[ @1800, @1200 ] : @[ @200, @320, @160 ];
+        timings[key] = times;
+        states[key] = @{@"file" : [key stringByAppendingPathExtension:@"png"],
+                        @"frames" : @(times.count), @"prompt" : optional[key]};
+        [optional removeObjectForKey:key];
+    }
     NSMutableDictionary *plan = [@{
         @"kind" : kind,
         @"personality" : personality,
         @"sharedPrompt" : prompt,
         @"rows" : jobs,
         @"actions" : actions,
+        @"states" : states,
+        @"features" : features,
         @"optionalClips" : optional,
-        @"motion" : STOrganic(kind) ? @"subtle" : @"none"
+        @"motion" : [features containsObject:@"layered"] ? @"layered" : (STOrganic(kind) ? @"subtle" : @"none")
     } mutableCopy];
     if (STOrganic(kind))
         plan[@"breathingGuide"] =

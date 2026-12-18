@@ -2,8 +2,10 @@
 
 ## 生成绘制清单
 
+先按[角色能力清单](gestures.md#角色能力清单)确定制作范围。下方各段命令只演示单个步骤。组合制作时把选定的 `--actions` 和 `--features` 放在同一次 plan 中，build 同时传 `--plan "$WORK/plan"` 和所有选定素材。仅绘制基础表且不制作日常动作时显式传空的 `--actions`。
+
 ```sh
-cc-pets studio plan "$SOURCE" "$WORK/plan" --kind "$KIND"
+cc-pets studio plan "$SOURCE" "$WORK/plan" --kind "$KIND" --actions --features rows
 ```
 
 打开 `plan/references.png`、`plan/idle.png` 和 `plan/jobs.json`。记录外形、材质、配色、标志、底边或悬浮中心。先确定一张正面样张。用当前会话的生图工具逐条制作，附上原图、统一样张、sharedPrompt 和该行 prompt。按实际造型细化动作，保持比例、视角和固定点。禁止给无脸物件加五官。标志的左右方向不能随意镜像。用户未授权外发原图时按本地工具或已有素材制作。没有生图能力时交付已有素材能完成的部分和准确缺图清单，不要把待制作任务说成成品。
@@ -15,7 +17,7 @@ cc-pets studio plan "$SOURCE" "$WORK/plan" --kind "$KIND"
 用整组统一尺度和基线对齐角色。生成图若间距不匀，先选取完整姿势，再按共同坐标放入等宽格，避免逐格拉伸。待机图以一张中性姿势为参照，保持脸部高度、肩线、支点和镜头不变。不要画大幅呼吸、抬头或上下蹲。常规待机行每 1.32 秒就重复，单次抬头应单独制作。检查 `idle-review.json` 标出的相邻帧和首尾接缝，同时目视检查透明边缘、连帧尺寸、标志、固定点、旋转中心与跳跃高度。不要生成人为占位图。
 
 ```sh
-cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --rows "$ROWS" --smooth
+cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --plan "$WORK/plan" --rows "$ROWS" --smooth
 ```
 
 工具补齐透明空格，保存新表并生成每一行的 `row-N.gif`。整套重绘使用 `work-v1` 映射，零基行号 3 为完成反馈，4 为提示，5 为错误，6 为等待，7 为执行，8 为思考。不要把第 3 行未使用的四格当作必填。未传 `--rows` 时保留原表字节及常规事件映射。整套重绘和以下可选能力可以在同一次 build 中组合。
@@ -71,7 +73,7 @@ cc-pets studio build "$SOURCE" "$WORK/package" --kind machine --layers "$LAYERS"
 
 ## 眼睛与偶发动作
 
-Studio 1.2.0 起，自带宠物和用户制作的宠物共用 `parts-v1`。升级已分层的宠物时，先导出可编辑图层。只改工作区里的文件。没有图层的宠物按上节从零拆分。
+自带宠物和用户制作的宠物共用 `parts-v1`。升级已分层的宠物时，先导出可编辑图层。只改工作区里的文件。没有图层的宠物按上节从零拆分。
 
 ```sh
 LAYERS="$WORK/layers"

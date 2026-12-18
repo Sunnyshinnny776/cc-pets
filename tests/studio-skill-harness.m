@@ -36,6 +36,21 @@ int main(int argc, const char **argv) {
         assert([update.installedVersion isEqual:@"1.1.0"]);
         [codex refresh];
         assert(codex.state == CCPetsStudioNewer && ![codex installBackingUpChanges:NO error:NULL]);
+        // Simulate an intact receipt written before the beta version reset.
+        NSString *receipt = [codex.directory stringByAppendingPathComponent:@".cc-pets-install.json"];
+        NSMutableDictionary *legacy = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:receipt]
+            options:NSJSONReadingMutableContainers error:NULL];
+        assert([legacy[@"versionEpoch"] isEqual:@1]);
+        [legacy removeObjectForKey:@"versionEpoch"];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:legacy options:0 error:NULL];
+        assert([data writeToFile:receipt atomically:YES]);
+        [codex refresh];
+        assert(codex.state == CCPetsStudioOutdated);
+        Write(@"1.0.0", version);
+        assert([codex installBackingUpChanges:NO error:NULL] && codex.state == CCPetsStudioCurrent);
+        Write(@"1.1.0", version);
+        [update refresh];
+        assert([update installBackingUpChanges:NO error:NULL]);
         NSString *script = [update.directory stringByAppendingPathComponent:@"references/gestures.md"];
         Write(@"local changes", script);
         assert(![update installBackingUpChanges:NO error:NULL]);

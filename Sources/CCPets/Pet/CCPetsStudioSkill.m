@@ -104,8 +104,11 @@ static BOOL MoveExclusive(NSString *from, NSString *to, NSError **error) {
     if (!valid) return;
     _installedVersion = record[@"version"];
     NSDictionary *files = Inventory(_directory);
+    // The beta restarted versioning at 1.0.0. Only pre-reset receipts used these
+    // higher numbers without a version epoch. Keep protecting newer releases.
+    BOOL previousBeta = !record[@"versionEpoch"] && [@[@"1.1.0", @"1.2.0"] containsObject:_installedVersion];
     if (![files isEqual:record[@"files"]]) _state = CCPetsStudioModified;
-    else if (order == NSOrderedDescending) _state = CCPetsStudioNewer;
+    else if (order == NSOrderedDescending && !previousBeta) _state = CCPetsStudioNewer;
     else if (order == NSOrderedAscending || ![files isEqual:_bundledFiles]) _state = CCPetsStudioOutdated;
     else _state = CCPetsStudioCurrent;
 }
@@ -136,7 +139,7 @@ static BOOL MoveExclusive(NSString *from, NSString *to, NSError **error) {
     if (install) {
         if (![fm copyItemAtPath:_source toPath:stage error:error]) return NO;
         NSDictionary *receipt = @{@"owner": @"cc-pets", @"client": _client,
-            @"version": _bundledVersion, @"files": _bundledFiles};
+            @"version": _bundledVersion, @"versionEpoch": @1, @"files": _bundledFiles};
         NSData *data = [NSJSONSerialization dataWithJSONObject:receipt options:0 error:error];
         if (![Inventory(stage) isEqual:_bundledFiles] || !data ||
             ![data writeToFile:[stage stringByAppendingPathComponent:Receipt]

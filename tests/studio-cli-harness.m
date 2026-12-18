@@ -149,7 +149,7 @@ static void TestRows(void) {
     for (NSNumber *n in @[ @9, @11 ]) {
         NSString *plan = Join(Work, n.stringValue);
         if (n.intValue == 11)
-            Run(@"plan", @"Demo", plan, @"--new", @"--kind", @"machine", @"--directions");
+            Run(@"plan", @"Demo", plan, @"--new", @"--kind", @"machine", @"--directions", @"--features", @"rows");
         else
             Run(@"plan", Sample, plan, @"--kind", @"object");
         NSArray *jobs = JSON(Join(plan, @"jobs.json"))[@"rows"];
@@ -158,7 +158,10 @@ static void TestRows(void) {
             Fixture(Join(plan, job[@"file"]), [job[@"frames"] intValue], 1, NO, NO);
         NSString *out = [plan stringByAppendingString:@"-pack"];
         if (n.intValue == 11) {
-            Run(@"build", @"Demo", out, @"--new", @"--kind", @"machine", @"--directions", @"--rows", plan);
+            Reject(@"build", @"Other", out, @"--new", @"--kind", @"machine", @"--directions", @"--rows", plan,
+                   @"--plan", plan);
+            Run(@"build", @"Demo", out, @"--new", @"--kind", @"machine", @"--directions", @"--rows", plan,
+                @"--plan", plan);
             NSDictionary *installed = Run(@"install", out);
             assert([installed[@"installed"] hasSuffix:@"/pets/Demo"]);
             Reject(@"install", out, @"--mode", @"replace");
@@ -260,12 +263,51 @@ static void TestMotion(void) {
     CheckImage(Join(roundTrip, @"preview.gif"), 592, 336, 0, nil);
 }
 
+static void TestPlanCoverage(void) {
+    NSString *plan = Join(Work, @"coverage"), *out = Join(Work, @"coverage-out");
+    Reject(@"plan", Sample, plan, @"--kind", @"object", @"--features", @"unknown");
+    Reject(@"plan", Sample, plan, @"--kind", @"machine", @"--features", @"resume");
+    Reject(@"plan", Sample, plan, @"--kind", @"abstract", @"--features", @"layered", @"pulse", @"pulse",
+           @"pulse", @"pulse", @"pulse", @"pulse", @"pulse", @"pulse");
+    Run(@"plan", Sample, plan, @"--kind", @"creature", @"--features", @"blink", @"gaze", @"layered",
+        @"twitch", @"twitch");
+    NSDictionary *jobs = JSON(Join(plan, @"jobs.json"));
+    assert(jobs[@"actions"][@"stretch"] && jobs[@"actions"][@"yawn"]);
+    assert([jobs[@"features"] count] == 5 && [jobs[@"motion"] isEqual:@"layered"]);
+    NSString *message = Reject(@"build", Sample, out, @"--kind", @"creature", @"--plan", plan);
+    assert([message containsString:@"clip:stretch"] && [message containsString:@"feature:gaze"] &&
+           [message containsString:@"feature:layered"] && !Exists(out));
+    Reject(@"build", Sample, out, @"--kind", @"machine", @"--plan", plan);
+    Reject(@"build", Sample, out, @"--kind", @"creature", @"--personality", @"lazy", @"--plan", plan);
+    Reject(@"build", Join(Work, @"jump.png"), out, @"--kind", @"creature", @"--plan", plan);
+
+    NSString *custom = Join(Work, @"custom-plan"), *layers = Dir(@"custom-parts");
+    Run(@"plan", Sample, custom, @"--kind", @"creature", @"--actions", @"--features", @"blink", @"gaze",
+        @"layered", @"twitch", @"twitch");
+    assert([JSON(Join(custom, @"jobs.json"))[@"actions"] count] == 0);
+    NSMutableArray *parts = [@[ @{@"motion" : @"static"}, @{@"motion" : @"blink", @"gaze" : @YES},
+                                @{@"motion" : @"twitch", @"degrees" : @4} ] mutableCopy];
+    for (int i = 0; i < 4; i++)
+        Fixture(Join(layers, [NSString stringWithFormat:@"%d.png", i]), 1, 1, NO, NO);
+    Write(Join(layers, @"breathing.json"), @{@"body" : @0, @"chest" : @[ @0.35, @0.62 ]});
+    Write(Join(layers, @"layers.json"), parts);
+    message = Reject(@"build", Sample, out, @"--kind", @"creature", @"--plan", custom, @"--layers", layers);
+    assert([message containsString:@"feature:twitch"] && !Exists(out));
+    [parts addObject:@{@"motion" : @"twitch", @"degrees" : @(-4)}];
+    Write(Join(layers, @"layers.json"), parts);
+    Run(@"build", Sample, out, @"--kind", @"creature", @"--plan", custom, @"--layers", layers);
+}
+
 static void TestClips(void) {
     NSString *plan = Join(Work, @"character");
     Run(@"plan", Sample, plan, @"--kind", @"humanoid", @"--personality", @"lazy", @"--actions", @"yawn", @"stretch",
-        @"hair-fix", @"custom-nod");
+        @"hair-fix", @"custom-nod", @"--features", @"standby", @"resume");
     NSString *clips = Join(plan, @"actions");
     NSMutableDictionary *times = JSON(Join(clips, @"clips.json")).mutableCopy;
+    NSDictionary *jobs = JSON(Join(plan, @"jobs.json"));
+    assert(!jobs[@"optionalClips"][@"standby"] && !jobs[@"optionalClips"][@"resume"]);
+    assert([jobs[@"states"][@"standby"][@"frames"] intValue] == 2 && [times[@"standby"] count] == 2);
+    assert([jobs[@"states"][@"resume"][@"frames"] intValue] == 3 && [times[@"resume"] count] == 3);
     assert([times[@"yawn"][@"weight"] intValue] > [times[@"hair-fix"][@"weight"] intValue]);
     times[@"custom-nod"] = @{@"durationsMs" : @[ @120, @240 ], @"weight" : @7, @"cooldownSeconds" : @42};
     times[@"standby"] = @[ @800 ];
@@ -275,10 +317,17 @@ static void TestClips(void) {
         NSArray *ms = [timing isKindOfClass:NSArray.class] ? timing : timing[@"durationsMs"];
         Fixture(Join(clips, [name stringByAppendingPathExtension:@"png"]), (int)ms.count, 1, NO, NO);
     }
-    Write(Join(clips, @"clips.json"), times);
     NSString *out = Join(Work, @"clips-out");
+    NSMutableDictionary *partial = times.mutableCopy;
+    [partial removeObjectsForKeys:@[ @"stretch", @"resume" ]];
+    Write(Join(clips, @"clips.json"), partial);
+    NSString *message = Reject(@"build", Sample, out, @"--kind", @"humanoid", @"--clips", clips,
+                               @"--personality", @"lazy", @"--plan", plan);
+    assert([message containsString:@"clip:stretch"] && [message containsString:@"feature:resume"] && !Exists(out));
+    Write(Join(clips, @"clips.json"), times);
     NSDictionary *cfg =
-        Run(@"build", Sample, out, @"--kind", @"humanoid", @"--clips", clips, @"--personality", @"lazy");
+        Run(@"build", Sample, out, @"--kind", @"humanoid", @"--clips", clips, @"--personality", @"lazy",
+            @"--plan", plan);
     assert([cfg[@"behavior"][@"motion"] isEqual:@"subtle"] && [cfg[@"behavior"][@"intervalScale"] isEqual:@1.3]);
     assert([cfg[@"clips"][@"custom-nod"][@"weight"] intValue] == 7);
     assert([cfg[@"clips"][@"custom-nod"][@"cooldownSeconds"] intValue] == 42);
@@ -371,6 +420,7 @@ int main(int argc, const char **argv) {
         TestWorkspaces();
         TestRows();
         TestMotion();
+        TestPlanCoverage();
         TestClips();
         TestInstallation();
         puts("Native Studio CLI passed: workspace, inspect, plan, build, extend, repair, install and rollback");

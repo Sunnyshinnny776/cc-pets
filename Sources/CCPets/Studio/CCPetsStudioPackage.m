@@ -246,6 +246,7 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
         if (modes > 1)
             STFail(@"Choose only one idle source. Omit --blink, --idle-frame, --layers or the idle clip");
     }
+    if (o[@"plan"]) STCheckPlan(o, origin, config);
     files[filename] = sheet.data;
     files[@"pet.json"] = STJSON(manifest);
     files[@"cc-pet.json"] = STJSON(config);

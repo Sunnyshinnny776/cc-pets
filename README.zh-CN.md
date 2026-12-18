@@ -285,7 +285,7 @@ CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
 | [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
 
-**制作宠物增强副本**。Studio 1.2.0 支持与 ByteMochi 相同的[分层待机](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作)，包括自然眨眼、眼神微动、部件偶发抖动和尾巴摆动。
+**制作宠物增强副本**。Studio 支持与 ByteMochi 相同的[分层待机](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作)，包括自然眨眼、眼神微动、部件偶发抖动和尾巴摆动。
 这些效果需要对应图层。旧版整身眨眼动作仍按日常动作播放。
 可以让 AI 按 Skill 指引制作，也可以直接使用原生 `cc-pets studio`，无需额外运行环境。
 在「AI 制作」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
@@ -324,6 +324,9 @@ cc-pets studio plan "$sheet" "$work/plan" --kind creature
 
 人形角色可用 `--kind humanoid --personality lazy --actions yawn stretch chin-rest`
 规划[独立日常动作](skills/cc-pets-studio/references/gestures.md)。每个动作可以有独立权重和冷却时间。
+`--actions` 会替换默认列表。完整制作时，Skill 会按角色结构评估动作、表情、部件、休眠和特色表现。
+规划时可加 `--features blink gaze twitch twitch`，表示需要眨眼层、眼神微动和两个独立抖动层。
+打包时将计划目录作为 `--plan DIR` 与素材一起传给 `build`。缺少已选动作或能力时，Studio 会列出缺项并停止打包。画面质量仍需查看预览。
 
 交互区域存在重叠时，按“口袋、头部、脚部、身体左右侧”的优先级识别。拖动超过
 3 像素后才进入拖动状态，避免普通点击被误判为拖动。

@@ -10,14 +10,17 @@ static void PrintHelp(void) {
     puts("  workspace NAME\n"
          "  inspect SOURCE OUTPUT.png [--references]\n"
          "  inspect SOURCE OUTPUT_DIR --export-layers\n"
-         "  plan SOURCE OUTPUT --kind KIND [--actions NAME ...] [--personality STYLE]\n"
-         "  build SOURCE OUTPUT [--rows DIR] [--layers DIR] [--clips DIR] [--smooth]\n"
+         "  plan SOURCE OUTPUT --kind KIND [--actions NAME ...] [--features NAME ...] [--personality STYLE]\n"
+         "  build SOURCE OUTPUT [--plan DIR] [--rows DIR] [--layers DIR] [--clips DIR] [--smooth]\n"
          "  extend SOURCE OUTPUT --clips DIR\n"
          "  repair SOURCE OUTPUT [--sheet FILE] [--clips DIR] [--layers DIR]\n"
          "  install PACKAGE [ORIGINAL_NAME] [--mode add|replace]\n"
          "  plan/build --new NAME OUTPUT [--directions]  (build requires --rows)\n"
          "\nKIND: creature | humanoid | machine | object | abstract\n"
          "STYLE: balanced | lively | aloof | lazy | shy | affectionate\n"
+         "plan:  --actions replaces defaults. Use an empty list for no gestures.\n"
+         "       --features rows standby resume layered gaze blink twitch swish spin sway pulse\n"
+         "       Repeat a layer motion for each required part. Check with build --plan DIR.\n"
          "build: --kind KIND --personality STYLE --interval-scale 0.5..3\n"
          "       --motion none|hover|subtle|layered|breathe --idle-frame 0..5\n"
          "       --[no-]scan --[no-]track --[no-]emotes --[no-]rigid\n"
@@ -41,9 +44,9 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
         @"workspace" : @"",
         @"install" : @"mode",
         @"inspect" : @"references export-layers",
-        @"plan" : @"kind actions personality new directions",
+        @"plan" : @"kind actions features personality new directions",
         @"build" :
-            @"rows layers clips smooth dark-fur-edges blink idle-frame kind motion scan track emotes rigid new directions interval-scale personality",
+            @"plan rows layers clips smooth dark-fur-edges blink idle-frame kind motion scan track emotes rigid new directions interval-scale personality",
         @"extend" : @"clips",
         @"repair" : @"clips sheet layers"
     };
@@ -70,7 +73,7 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
         if (toggle ||
             [@[ @"references", @"export-layers", @"smooth", @"dark-fur-edges", @"new", @"directions" ] containsObject:key]) {
             o[key] = @(!negative);
-        } else if ([key isEqual:@"actions"]) {
+        } else if ([key isEqual:@"actions"] || [key isEqual:@"features"]) {
             NSMutableArray *names = [NSMutableArray array];
             while (i + 1 < args.count && ![args[i + 1] hasPrefix:@"--"])
                 [names addObject:args[++i]];
@@ -83,7 +86,7 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
                 o[key] = @[ Number(value, YES), Number(args[i], YES) ];
             } else if ([key isEqual:@"idle-frame"] || [key isEqual:@"interval-scale"])
                 o[key] = Number(value, [key isEqual:@"idle-frame"]);
-            else if ([@[ @"sheet", @"rows", @"clips", @"layers" ] containsObject:key])
+            else if ([@[ @"sheet", @"rows", @"clips", @"layers", @"plan" ] containsObject:key])
                 o[key] = STAbsolute(value);
             else
                 o[key] = value;
@@ -116,7 +119,7 @@ static NSDictionary *Run(NSString *command, NSArray *p, NSDictionary *o) {
     NSString *output = STAbsolute(p[1]);
     STRun(output);
     if (STExists(output)) STFail(@"Output already exists: %@", output);
-    for (NSString *source in @[ input, o[@"clips"] ?: @"", o[@"layers"] ?: @"", o[@"rows"] ?: @"" ]) {
+    for (NSString *source in @[ input, o[@"clips"] ?: @"", o[@"layers"] ?: @"", o[@"rows"] ?: @"", o[@"plan"] ?: @"" ]) {
         if (source.isAbsolutePath && STDirectoryExists(source) &&
             [output.stringByResolvingSymlinksInPath
                 hasPrefix:[source.stringByResolvingSymlinksInPath stringByAppendingString:@"/"]])
@@ -178,7 +181,7 @@ int CCPetsStudioMain(NSArray<NSString *> *arguments) {
         return 0;
     }
     if ([arguments.firstObject isEqual:@"--version"]) {
-        puts("cc-pets studio 1.2.0");
+        puts("cc-pets studio 1.0.0");
         return 0;
     }
     @try {

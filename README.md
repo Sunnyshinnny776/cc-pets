@@ -515,7 +515,7 @@ Manual installations, pets and workspace files are preserved.
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
 | [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
 
-**Make an enhanced copy.** Studio 1.2.0 supports the same [idle layers](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作) as ByteMochi.
+**Make an enhanced copy.** Studio supports the same [idle layers](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作) as ByteMochi.
 Add aligned eye patches for natural blinking and optional gaze shifts, or separate parts for occasional twitches and tail swishes.
 Existing full-body blink clips remain random gestures until eye layers are added.
 Run the native `cc-pets studio` command directly or let your agent use the skill.
@@ -561,6 +561,11 @@ The plan contains a reference sheet and a list of artwork to supply. The [asset 
 covers full row assembly, independent layers and optional standby, resume and accent clips.
 For [individual gestures](skills/cc-pets-studio/references/gestures.md) with
 weights and cooldowns, try `--kind humanoid --personality lazy --actions yawn stretch chin-rest` when planning.
+`--actions` replaces the default list. For a full build, the skill assesses each visible part,
+expression, gesture and state, including movements specific to the character.
+Use `plan` with options such as `--features blink gaze twitch twitch` to require a blink layer,
+gaze and two independent twitch layers. Pass the plan directory to `build --plan DIR` alongside
+the artwork. Studio rejects missing planned gestures and features. Review the previews for visual quality.
 
 ## Quota and local usage data
 
