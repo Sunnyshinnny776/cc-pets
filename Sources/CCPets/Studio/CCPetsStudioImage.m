@@ -45,7 +45,9 @@ NSString *STRole(NSUInteger row) {
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     NSUInteger w = [properties[(id)kCGImagePropertyPixelWidth] unsignedIntegerValue];
     NSUInteger h = [properties[(id)kCGImagePropertyPixelHeight] unsignedIntegerValue];
-    STRequire(w && h && w <= limit / h, @"Image exceeds pixel budget");
+    if (!w || !h || w > limit / h)
+        STFail(@"Image exceeds pixel budget: %lu x %lu, at most %lu pixels available",
+               (unsigned long)w, (unsigned long)h, (unsigned long)limit);
     if (png) STRequire([properties[(id)kCGImagePropertyDepth] integerValue] <= 8, @"Expected 8-bit PNG");
     id image = CFBridgingRelease(CGImageSourceCreateImageAtIndex(
         source, 0, (__bridge CFDictionaryRef) @{(id)kCGImageSourceShouldCacheImmediately : @YES}));

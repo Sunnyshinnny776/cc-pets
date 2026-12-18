@@ -32,7 +32,7 @@ static id RenderFrame(id image, BOOL darkFur, CGSize targetSize) {
     }
     if (!darkFur && w == (NSInteger)CGImageGetWidth(source) && h == (NSInteger)CGImageGetHeight(source))
         return image;
-    if (w < 24 || h < 24 || w > 12000000 / h) return image;
+    if (w < 24 || h < 24 || w > CCPetsStripPixelLimit / h) return image;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w*4, space,
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
@@ -147,12 +147,17 @@ static id RenderFrame(id image, BOOL darkFur, CGSize targetSize) {
     NSUInteger w = [info[(id)kCGImagePropertyPixelWidth] unsignedIntegerValue];
     NSUInteger h = [info[(id)kCGImagePropertyPixelHeight] unsignedIntegerValue];
     // Validate all assets at selection time, but defer full RGBA decoding and edge work.
+    NSUInteger limit = MIN(*remaining, CCPetsStripPixelLimit);
+    if (h && w > limit / h)
+        NSLog(@"Skipping %@ (%lu x %lu): pixel limit %lu, package pixels remaining %lu",
+              path.lastPathComponent, (unsigned long)w, (unsigned long)h, (unsigned long)limit,
+              (unsigned long)*remaining);
     BOOL valid = CGImageSourceGetStatus(source) == kCGImageStatusComplete &&
         CGImageSourceGetCount(source) == 1 && CGImageSourceGetType(source) &&
         CFEqual(CGImageSourceGetType(source), CFSTR("public.png")) &&
         [info[(id)kCGImagePropertyDepth] integerValue] <= 8 &&
         [info[(id)kCGImagePropertyHasAlpha] boolValue] &&
-        w && h && w % count == 0 && w <= *remaining / h &&
+        w && h && w % count == 0 && w <= limit / h &&
         fabs((double)w / count / h * 13 / 12 - 1) <= 0.02;
     CFRelease(source);
     if (!valid) return nil;
@@ -221,10 +226,10 @@ static id RenderFrame(id image, BOOL darkFur, CGSize targetSize) {
             result->_motion = behavior[@"motion"];
         if (CCPetsIntegerInRange(behavior[@"idleFrame"], 0, 5))
             result->_fixedIdleFrame = behavior[@"idleFrame"];
-        result->_disableScan = behavior[@"scan"] == (__bridge id)kCFBooleanFalse;
-        result->_disableTracking = behavior[@"track"] == (__bridge id)kCFBooleanFalse;
-        result->_disableEmotes = behavior[@"emotes"] == (__bridge id)kCFBooleanFalse;
-        result->_rigid = behavior[@"rigid"] == (__bridge id)kCFBooleanTrue;
+        result->_disableScan = [CCPetsBehaviorFlag(behavior[@"scan"]) isEqual:@NO];
+        result->_disableTracking = [CCPetsBehaviorFlag(behavior[@"track"]) isEqual:@NO];
+        result->_disableEmotes = [CCPetsBehaviorFlag(behavior[@"emotes"]) isEqual:@NO];
+        result->_rigid = [CCPetsBehaviorFlag(behavior[@"rigid"]) boolValue];
     }
     result->_smooth = [config[@"sampling"] isEqual:@"smooth"];
     result->_darkFurEdges = [config[@"edgeTreatment"] isEqual:@"dark-fur"];
@@ -233,7 +238,7 @@ static id RenderFrame(id image, BOOL darkFur, CGSize targetSize) {
     result->_closedFrame = blink ? [blink[@"closed"] integerValue] : -1;
     result->_openFrame = [blink[@"open"] integerValue];
     result->_cyclesUntilBlink = 2 + arc4random_uniform(4);
-    NSUInteger remaining = 12000000;
+    NSUInteger remaining = CCPetsExtensionPixelBudget;
     NSDictionary *layers = config[@"idleLayers"];
     NSArray *parts = CCPetsLayerParts(layers);
     if (parts) {

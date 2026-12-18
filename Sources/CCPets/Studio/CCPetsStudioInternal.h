@@ -19,11 +19,12 @@ BOOL STDirectoryExists(NSString *path);
 NSString *STWorkspace(NSString *name);
 NSString *STRun(NSString *output);
 NSDictionary *STInstall(NSString *source, NSString *name, NSString *mode);
-NSDictionary *STRuntimeFiles(NSString *source);
+NSDictionary *STRuntimeFiles(NSString *source, NSUInteger *remaining);
+NSDictionary *STBudgetReport(NSUInteger remaining);
 NSUInteger STExportLayers(NSString *source, NSString *output);
 NSString *STSourceName(NSString *source);
 NSString *STSourcePath(NSString *source);
-extern const NSUInteger STSheetLimit, STAssetLimit, STPixelBudget;
+extern const NSUInteger STSheetLimit, STAssetLimit;
 
 @interface STImage : NSObject
 @property(nonatomic, readonly) CGImageRef cg;
@@ -46,6 +47,7 @@ extern const NSUInteger STSheetLimit, STAssetLimit, STPixelBudget;
 - (NSArray<STImage *> *)framesForRow:(NSUInteger)row;
 @end
 
+STImage *STDecodeExtension(NSData *data, NSUInteger *remaining);
 STImage *STCanvas(NSUInteger width, NSUInteger height, void (^draw)(CGContextRef));
 NSUInteger STRowLength(NSUInteger row);
 NSString *STRole(NSUInteger row);
@@ -55,7 +57,7 @@ NSArray<STImage *> *STLayerPreview(NSArray<STImage *> *images, NSArray *parts, B
 NSArray *STWarnings(NSArray<STImage *> *frames);
 STImage *STContact(STSheet *sheet, BOOL references);
 void STPreview(NSString *out, STSheet *original, STSheet *sheet, NSDictionary *config, NSArray<STImage *> *poses,
-               NSArray *times, BOOL newPet, BOOL showRows);
+               NSArray *times, BOOL newPet, BOOL showRows, NSDictionary *budget);
 void STClipGIF(NSString *out, NSString *name, NSArray<STImage *> *frames, NSArray *durations, BOOL smooth);
 NSDictionary *STPlan(NSString *out, NSString *name, STSheet *sheet, NSUInteger rows, NSDictionary *opts);
 void STCheckPlan(NSDictionary *opts, NSDictionary *origin, NSDictionary *config);

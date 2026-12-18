@@ -7,7 +7,26 @@
 #import <unistd.h>
 #import <errno.h>
 
-const NSUInteger STSheetLimit = 64 * 1024 * 1024, STAssetLimit = 8 * 1024 * 1024, STPixelBudget = 12000000;
+const NSUInteger STSheetLimit = 64 * 1024 * 1024, STAssetLimit = 8 * 1024 * 1024;
+
+NSDictionary *STBudgetReport(NSUInteger remaining) {
+    NSUInteger used = CCPetsExtensionPixelBudget - remaining;
+    return @{
+        @"used" : @(used),
+        @"remaining" : @(remaining),
+        @"limit" : @(CCPetsExtensionPixelBudget),
+        @"perStripLimit" : @(CCPetsStripPixelLimit),
+        @"usedPercent" : @(round(used * 10000.0 / CCPetsExtensionPixelBudget) / 100.0),
+        @"nearLimit" : used >= CCPetsExtensionPixelBudget * 9 / 10 ? @YES : @NO,
+        @"exceedsLegacyLimit" : used > CCPetsLegacyPixelBudget ? @YES : @NO
+    };
+}
+
+STImage *STDecodeExtension(NSData *data, NSUInteger *remaining) {
+    STImage *strip = [STImage decode:data pngOnly:YES pixelLimit:MIN(*remaining, CCPetsStripPixelLimit)];
+    *remaining -= strip.width * strip.height;
+    return strip;
+}
 
 void STFail(NSString *format, ...) {
     va_list args;
@@ -203,7 +222,7 @@ static NSData *Verified(NSString *dir, NSString *name, NSUInteger limit, NSDicti
     return data;
 }
 
-NSDictionary *STRuntimeFiles(NSString *source) {
+NSDictionary *STRuntimeFiles(NSString *source, NSUInteger *remaining) {
     NSData *petData = STRead(STPath(source, @"pet.json"), 16384);
     NSData *configData = STRead(STPath(source, @"cc-pet.json"), 16384);
     NSDictionary *pet = [NSJSONSerialization JSONObjectWithData:petData options:0 error:NULL];
@@ -219,13 +238,12 @@ NSDictionary *STRuntimeFiles(NSString *source) {
             mutableCopy];
     NSDictionary *clips = cfg[@"clips"] ?: @{};
     STRequire([clips isKindOfClass:NSDictionary.class], @"Invalid clip entries");
-    NSUInteger left = STPixelBudget;
-    for (NSString *key in clips) {
+    NSUInteger left = CCPetsExtensionPixelBudget;
+    for (NSString *key in clips) @autoreleasepool {
         STRequire(CCPetsValidActionName(key), @"Invalid clip entries");
         NSString *name = [key stringByAppendingPathExtension:@"png"];
         NSData *data = Verified(source, name, STAssetLimit, clips[key]);
-        STImage *strip = [STImage decode:data pngOnly:YES pixelLimit:left];
-        left -= strip.width * strip.height;
+        STImage *strip = STDecodeExtension(data, &left);
         NSArray *times = clips[key][@"durationsMs"];
         STRequire([times isKindOfClass:NSArray.class] && times.count && times.count <= 24, @"Invalid durations");
         for (id ms in times)
@@ -235,9 +253,10 @@ NSDictionary *STRuntimeFiles(NSString *source) {
     }
     if (cfg[@"idleLayers"]) {
         NSData *data = Verified(source, @"layers.png", STAssetLimit, cfg[@"idleLayers"]);
-        [STImage decode:data pngOnly:YES pixelLimit:left];
+        STDecodeExtension(data, &left);
         files[@"layers.png"] = data;
     }
+    if (remaining) *remaining = left;
     return files;
 }
 
@@ -268,7 +287,8 @@ NSDictionary *STInstall(NSString *source, NSString *name, NSString *mode) {
             STFail(@"Original sprite changed since build. Review it before replacing");
     } else if (STExists(target))
         STFail(@"Destination already exists: %@", target);
-    NSDictionary *files = STRuntimeFiles(source);
+    NSUInteger remaining;
+    NSDictionary *files = STRuntimeFiles(source, &remaining);
     STDirectory(Pets());
     NSString *stage = Temporary(Pets(), @".install-");
     NSString *backup = nil;
@@ -295,6 +315,7 @@ NSDictionary *STInstall(NSString *source, NSString *name, NSString *mode) {
     return @{
         @"mode" : mode,
         @"installed" : target,
+        @"pixelBudget" : STBudgetReport(remaining),
         @"backup" : backup ?: NSNull.null,
         @"files" : [files.allKeys sortedArrayUsingSelector:@selector(compare:)]
     };

@@ -54,13 +54,17 @@ static id Invoke(BOOL ok, NSArray *args) {
             stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     assert([json isKindOfClass:NSDictionary.class]);
+    if ([json[@"pixelBudget"][@"nearLimit"] boolValue])
+        assert([message containsString:@"pixels remaining"]);
+    if ([json[@"pixelBudget"][@"exceedsLegacyLimit"] boolValue])
+        assert([message containsString:@"older clients"]);
     return json;
 }
 #define Run(...) Invoke(YES, (@[ __VA_ARGS__ ]))
 #define Reject(...) Invoke(NO, (@[ __VA_ARGS__ ]))
 
-static void Fixture(NSString *path, int cols, int rows, BOOL jump, BOOL empty) {
-    int w = jump ? 192 : 24, h = jump ? 208 : 26;
+static void SizedFixture(NSString *path, int cols, int rows, BOOL jump, BOOL empty, int scale) {
+    int w = 12 * scale, h = 13 * scale;
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(NULL, w * cols, h * rows, 8, 0, cs,
                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
@@ -87,6 +91,10 @@ static void Fixture(NSString *path, int cols, int rows, BOOL jump, BOOL empty) {
     CFRelease(dest);
     CGImageRelease(image);
     CGContextRelease(ctx);
+}
+
+static void Fixture(NSString *path, int cols, int rows, BOOL jump, BOOL empty) {
+    SizedFixture(path, cols, rows, jump, empty, jump ? 16 : 2);
 }
 
 static void CheckImage(NSString *path, NSUInteger width, NSUInteger height, NSUInteger count, NSArray *ms) {
@@ -169,14 +177,24 @@ static void TestRows(void) {
             Run(@"build", Sample, out, @"--kind", @"object", @"--rows", plan);
         NSDictionary *cfg = JSON(Join(out, @"cc-pet.json"));
         assert([cfg[@"profile"] isEqual:@"work-v1"] && ![cfg[@"behavior"][@"track"] boolValue]);
+        assert(cfg[@"behavior"][@"rigid"] == (__bridge id)kCFBooleanTrue);
+        assert(!cfg[@"pixelBudget"]);
         CheckImage(Join(out, @"spritesheet.png"), 192, 26 * n.intValue, 1, nil);
         assert(Exists(Join(out, n.intValue == 11 ? @"row-10.gif" : @"row-8.gif")));
     }
     NSString *v2 = Dir(@"external");
     Fixture(Join(v2, @"custom.png"), 8, 11, NO, NO);
     Write(Join(v2, @"pet.json"), @{@"spriteVersionNumber" : @2, @"spritesheetPath" : @"custom.png"});
-    NSDictionary *cfg = Run(@"build", v2, Join(Work, @"tracked"), @"--kind", @"machine", @"--track");
-    assert([cfg[@"rows"] intValue] == 11 && [cfg[@"behavior"][@"track"] boolValue]);
+    NSDictionary *cfg = Run(@"build", v2, Join(Work, @"tracked"), @"--kind", @"machine", @"--track",
+                            @"--scan", @"--emotes", @"--no-rigid");
+    assert([cfg[@"rows"] intValue] == 11 && cfg[@"behavior"][@"rigid"] == (__bridge id)kCFBooleanFalse);
+    NSDictionary *off = Run(@"build", v2, Join(Work, @"untracked"), @"--kind", @"creature", @"--no-track",
+                            @"--no-scan", @"--no-emotes", @"--rigid");
+    assert(off[@"behavior"][@"rigid"] == (__bridge id)kCFBooleanTrue);
+    for (NSString *flag in @[ @"track", @"scan", @"emotes" ]) {
+        assert(cfg[@"behavior"][flag] == (__bridge id)kCFBooleanTrue);
+        assert(off[@"behavior"][flag] == (__bridge id)kCFBooleanFalse);
+    }
     Write(Join(v2, @"pet.json"), @{@"spriteVersionNumber" : @1, @"spritesheetPath" : @"custom.png"});
     Reject(@"inspect", v2, Join(Work, @"bad.png"));
     Reject(@"build", @"Demo", Join(Work, @"missing"), @"--new");
@@ -355,7 +373,9 @@ static void TestClips(void) {
     Write(Join(add, @"clips.json"), @{@"nod" : @[ @120, @240 ]});
     Fixture(Join(add, @"nod.png"), 2, 1, NO, NO);
     out = Join(Work, @"extended");
-    Run(@"extend", Sample, out, @"--clips", add);
+    NSDictionary *extended = Run(@"extend", Sample, out, @"--clips", add);
+    assert([extended[@"pixelBudget"][@"used"] integerValue] ==
+           [Run(@"budget", Sample)[@"pixelBudget"][@"used"] integerValue] + 2 * 24 * 26);
     for (NSString *file in @[ @"spritesheet.webp", @"sleep.png", @"layers.png", @"stretch.png" ])
         assert([Read(Join(out, file)) isEqual:Read(Join(Sample, file))]);
     NSDictionary *old = JSON(Join(Sample, @"cc-pet.json"));
@@ -363,9 +383,38 @@ static void TestClips(void) {
     NSString *repaired = Join(Work, @"repaired");
     Reject(@"extend", out, repaired, @"--clips", add);
     Write(Join(add, @"clips.json"), @{@"nod" : @[ @210, @320 ]});
-    Run(@"repair", out, repaired, @"--clips", add, @"--sheet", Join(Sample, @"spritesheet.webp"));
+    NSMutableDictionary *legacy = JSON(Join(out, @"cc-pet.json")).mutableCopy;
+    legacy[@"behavior"] = @{@"scan": @0, @"rigid": @1};
+    Write(Join(out, @"cc-pet.json"), legacy);
+    NSDictionary *fixed = Run(@"repair", out, repaired, @"--clips", add, @"--sheet", Join(Sample, @"spritesheet.webp"));
+    assert([fixed[@"pixelBudget"] isEqual:extended[@"pixelBudget"]]);
+    NSDictionary *flags = JSON(Join(repaired, @"cc-pet.json"))[@"behavior"];
+    assert(flags[@"scan"] == (__bridge id)kCFBooleanFalse && flags[@"rigid"] == (__bridge id)kCFBooleanTrue);
     assert([JSON(Join(repaired, @"cc-pet.json"))[@"clips"][@"nod"][@"durationsMs"] isEqual:(@[ @210, @320 ])]);
     Reject(@"repair", out, Join(Work, @"bad"), @"--sheet", Join(Work, @"jump.png"));
+}
+
+static void TestBudget(void) {
+    NSString *clips = Dir(@"large-clips"), *out = Join(Work, @"near-limit");
+    NSArray *times = @[ @100, @100, @100, @100 ];
+    SizedFixture(Join(clips, @"a.png"), 4, 1, NO, NO, 136);
+    Write(Join(clips, @"b.png"), Read(Join(clips, @"a.png")));
+    Write(Join(clips, @"clips.json"), @{@"a": times, @"b": times});
+    NSDictionary *budget = Run(@"build", Sample, out, @"--clips", clips)[@"pixelBudget"];
+    NSUInteger used = 8 * 1632 * 1768;
+    assert([budget[@"used"] unsignedIntegerValue] == used && [budget[@"nearLimit"] boolValue]);
+    assert([budget[@"remaining"] unsignedIntegerValue] == 24000000 - used);
+    assert([budget[@"exceedsLegacyLimit"] boolValue]);
+    assert([budget isEqual:JSON(Join(out, @"idle-review.json"))[@"pixelBudget"]]);
+    assert([budget isEqual:Run(@"budget", out)[@"pixelBudget"]]);
+    assert([budget isEqual:Run(@"install", out)[@"pixelBudget"]]);
+    NSString *bad = Join(Work, @"over-limit");
+    Write(Join(clips, @"c.png"), Read(Join(clips, @"a.png")));
+    Write(Join(clips, @"clips.json"), @{@"c": times});
+    assert([Reject(@"extend", out, bad, @"--clips", clips) containsString:@"pixel budget"] && !Exists(bad));
+    SizedFixture(Join(clips, @"c.png"), 5, 1, NO, NO, 136);
+    Write(Join(clips, @"clips.json"), @{@"c": @[ @100, @100, @100, @100, @100 ]});
+    assert([Reject(@"build", Sample, bad, @"--clips", clips) containsString:@"pixel budget"] && !Exists(bad));
 }
 
 static void TestInstallation(void) {
@@ -422,6 +471,7 @@ int main(int argc, const char **argv) {
         TestMotion();
         TestPlanCoverage();
         TestClips();
+        TestBudget();
         TestInstallation();
         puts("Native Studio CLI passed: workspace, inspect, plan, build, extend, repair, install and rollback");
     }

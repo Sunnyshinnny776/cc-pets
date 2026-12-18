@@ -567,6 +567,12 @@ Use `plan` with options such as `--features blink gaze twitch twitch` to require
 gaze and two independent twitch layers. Pass the plan directory to `build --plan DIR` alongside
 the artwork. Studio rejects missing planned gestures and features. Review the previews for visual quality.
 
+Run `cc-pets studio budget "$work/package"` on a built package or an installed enhanced pet directory.
+Animation strips and idle layers share a 24-million-pixel budget, with a warning at 90% usage.
+Each strip and the combined layer atlas are limited to 12 million pixels each. The base sheet has a separate limit.
+Older clients may skip animations above 12 million pixels in total. New builds use JSON booleans for
+`scan`, `track`, `emotes` and `rigid`. The player also accepts 0 and 1 from older packages.
+
 ## Quota and local usage data
 
 Codex quota data comes from the official Codex App Server interface. CC Pets starts

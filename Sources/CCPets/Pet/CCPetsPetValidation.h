@@ -1,6 +1,14 @@
 #import <Foundation/Foundation.h>
 
 // Shared validation for the desktop renderer and the native Studio command.
+// Gesture strips are decoded on demand. Keep the peak size of any one strip
+// (including the resident idle atlas) within the original package limit.
+enum {
+    CCPetsLegacyPixelBudget = 12000000,
+    CCPetsStripPixelLimit = CCPetsLegacyPixelBudget,
+    CCPetsExtensionPixelBudget = 24000000
+};
+
 static inline BOOL CCPetsNumberInRange(id value, double low, double high) {
     return [value isKindOfClass:NSNumber.class] &&
         CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
@@ -9,6 +17,14 @@ static inline BOOL CCPetsNumberInRange(id value, double low, double high) {
 
 static inline BOOL CCPetsIntegerInRange(id value, NSInteger low, NSInteger high) {
     return CCPetsNumberInRange(value, low, high) && [value doubleValue] == [value integerValue];
+}
+
+// Early Studio builds boxed negated flags as JSON numbers. Do not coerce
+// strings, null or arbitrary nonzero numbers into behavior overrides.
+static inline NSNumber *CCPetsBehaviorFlag(id value) {
+    if (value == (__bridge id)kCFBooleanTrue || value == (__bridge id)kCFBooleanFalse) return value;
+    if (CCPetsIntegerInRange(value, 0, 1)) return [value integerValue] ? @YES : @NO;
+    return nil;
 }
 
 // 胸腹区按原图自上而下标定。仅允许固定的主体层，避免与旋转或摆动争用锚点。

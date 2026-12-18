@@ -97,6 +97,16 @@ static void VerifyClips(PetView *view, NSString *path, NSMutableDictionary *conf
 static void VerifyObject(PetView *view, NSString *path, NSMutableDictionary *config) {
     NSString *dir = path.stringByDeletingLastPathComponent;
     NSString *sidecar = [dir stringByAppendingPathComponent:@"cc-pet.json"];
+    config[@"behavior"] = @{@"scan": @0, @"track": @0, @"emotes": @0, @"rigid": @1};
+    Save(config, sidecar);
+    CCPetsPetEnhancement *legacy = [CCPetsPetEnhancement loadForSprite:path rowCount:9];
+    assert(legacy.disableScan && legacy.disableTracking && legacy.disableEmotes && legacy.rigid);
+    for (id bad in @[@"0", @2, @(-1), @0.5, NSNull.null]) {
+        config[@"behavior"] = @{@"scan": bad, @"track": bad, @"emotes": bad, @"rigid": bad};
+        Save(config, sidecar);
+        CCPetsPetEnhancement *pet = [CCPetsPetEnhancement loadForSprite:path rowCount:9];
+        assert(pet && !pet.disableScan && !pet.disableTracking && !pet.disableEmotes && !pet.rigid);
+    }
     config[@"behavior"] = @{@"motion": @"none", @"scan": @NO, @"track": @NO,
                             @"emotes": @NO, @"rigid": @YES, @"idleFrame": @3};
     config[@"profile"] = @"work-v1";

@@ -41,11 +41,17 @@ cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --plan "$WORK/plan
 | resume | 需要 standby，用户唤醒时播放一次 | 亮屏、自检、动物抬头 |
 | accent | 随机插入待机，一次后回正 | 天线扫过、翻页、动物伸展 |
 
-旧键 sleep、wake、stretch 与后三项一一对应。同一动作只用一种名称。无需休眠的角色省略 standby 和 resume，不会自动触发睡眠。任务和拖动会抢占动作。每条 1 到 24 帧，40 到 5000 毫秒一帧，每格宽高比 12:13，允许 2% 误差。每条带使用 8 位透明 PNG，文件最多 8 MiB。条带和分层图总计最多 1200 万像素。
+旧键 sleep、wake、stretch 与后三项一一对应。同一动作只用一种名称。无需休眠的角色省略 standby 和 resume，不会自动触发睡眠。任务和拖动会抢占动作。每条 1 到 24 帧，40 到 5000 毫秒一帧，每格宽高比 12:13，允许 2% 误差。每条带使用 8 位透明 PNG，文件最多 8 MiB。
 
 ```sh
 cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND" --clips "$CLIPS" --smooth
 ```
+
+## 像素预算
+
+支持 `studio budget` 的版本允许全部动作条带与分层图合计 2400 万像素。单条动作和整张 `layers.png` 各限 1200 万像素。按每张图的宽乘高求和，包含透明区域，基础精灵图另计。新增动作按单格宽 × 单格高 × 帧数估算，替换时先扣除旧图。
+
+`cc-pets studio budget "$PACKAGE"` 只读检查成品目录。`pixelBudget` 会列出已用、剩余、上限和使用率。达到 90% 时 `nearLimit` 为真，优先降低条带分辨率或减少重复帧。若 `exceedsLegacyLimit` 为真，旧客户端可能跳过动作。需要兼容旧客户端或当前工具没有 budget 命令时，合计控制在 1200 万像素以内。
 
 ## 通用分层待机
 

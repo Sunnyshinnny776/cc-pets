@@ -18,10 +18,11 @@ static NSDictionary *Behavior(NSDictionary *o, NSUInteger rows) {
          @[ @"kind", @"layers", @"idle-frame", @"motion", @"track", @"scan", @"emotes", @"rigid" ]) {
         if (!o[key]) continue;
         behavior[@"motion"] = motion;
-        behavior[@"scan"] = o[@"scan"] ?: @(useDefaults);
-        behavior[@"track"] = rows == 11 ? o[@"track"] ?: @(useDefaults) : @NO;
-        behavior[@"emotes"] = o[@"emotes"] ?: @(useDefaults);
-        behavior[@"rigid"] = o[@"rigid"] ?: @(!useDefaults);
+        NSNumber *enabled = useDefaults ? @YES : @NO;
+        behavior[@"scan"] = o[@"scan"] ?: enabled;
+        behavior[@"track"] = rows == 11 ? o[@"track"] ?: enabled : @NO;
+        behavior[@"emotes"] = o[@"emotes"] ?: enabled;
+        behavior[@"rigid"] = o[@"rigid"] ?: (useDefaults ? @NO : @YES);
         if (o[@"idle-frame"]) behavior[@"idleFrame"] = o[@"idle-frame"];
         break;
     }
@@ -32,13 +33,13 @@ static NSDictionary *Behavior(NSDictionary *o, NSUInteger rows) {
 
 // Export into the same format accepted by build/repair, keeping the original registration.
 NSUInteger STExportLayers(NSString *source, NSString *output) {
-    NSDictionary *files = STRuntimeFiles(source);
+    NSDictionary *files = STRuntimeFiles(source, NULL);
     NSDictionary *config = [NSJSONSerialization JSONObjectWithData:files[@"cc-pet.json"] options:0 error:NULL];
     NSDictionary *layers = config[@"idleLayers"];
     STRequire([layers isKindOfClass:NSDictionary.class], @"Source has no layered idle");
     NSArray *parts = CCPetsLayerParts(layers);
     STRequire(parts.count > 0, @"Invalid source layers");
-    STImage *strip = [STImage decode:files[@"layers.png"] pngOnly:YES pixelLimit:STPixelBudget];
+    STImage *strip = [STImage decode:files[@"layers.png"] pngOnly:YES pixelLimit:CCPetsStripPixelLimit];
     NSArray<STImage *> *frames = STSplitStrip(strip, parts.count, @"layers.png");
     for (NSUInteger i = 0; i < frames.count; i++)
         STWrite(frames[i].png, STPath(output, [NSString stringWithFormat:@"%lu.png", (unsigned long)i]));
@@ -117,7 +118,7 @@ static void ValidateAliases(NSDictionary *clips) {
 
 // Keep only one copy of the source bytes per runtime file. Unrelated clips are never re-encoded.
 static NSDictionary *LoadClips(NSString *dir, NSMutableDictionary *config, NSMutableDictionary *files,
-                               NSString *personality, NSString *command) {
+                               NSString *personality, NSString *command, NSUInteger *remaining) {
     NSDictionary *specs = dir ? STReadJSON(STPath(dir, @"clips.json"), NSDictionary.class) : @{};
     if (dir && !specs.count) STFail(@"Invalid clip entries in clips.json");
     NSMutableDictionary *entries = [config[@"clips"] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -129,11 +130,10 @@ static NSDictionary *LoadClips(NSString *dir, NSMutableDictionary *config, NSMut
         [files removeObjectForKey:[name stringByAppendingPathExtension:@"png"]];
     }
     ValidateAliases(entries);
-    NSUInteger budget = STPixelBudget;
+    // Count retained assets and the packed layer atlas once, after removing replaced clips.
     for (NSString *filename in files)
         @autoreleasepool {
-            STImage *existing = [STImage decode:files[filename] pngOnly:YES pixelLimit:budget];
-            budget -= existing.width * existing.height;
+            STDecodeExtension(files[filename], remaining);
         }
     NSMutableDictionary *poses = [NSMutableDictionary dictionary];
     for (NSString *name in specs) {
@@ -148,8 +148,7 @@ static NSDictionary *LoadClips(NSString *dir, NSMutableDictionary *config, NSMut
             STRequire(CCPetsIntegerInRange(ms, 40, 5000), @"Expected durations of 40-5000 ms");
         NSString *file = [name stringByAppendingPathExtension:@"png"];
         NSData *data = STRead(STPath(dir, file), STAssetLimit);
-        STImage *strip = [STImage decode:data pngOnly:YES pixelLimit:budget];
-        budget -= strip.width * strip.height;
+        STImage *strip = STDecodeExtension(data, remaining);
         poses[name] = STSplitStrip(strip, times.count, name);
         NSMutableDictionary *entry = [@{@"sha256" : STHash(data), @"durationsMs" : times} mutableCopy];
         if (!state) [entry addEntriesFromDictionary:STActionSettings(name, spec, personality)];
@@ -185,10 +184,18 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
            @"sampling" : o[@"smooth"] ? @"smooth" : @"pixel"} mutableCopy];
     NSMutableDictionary *manifest = [@{@"spriteVersionNumber" : rows == 11 ? @2 : @1} mutableCopy];
     if (revision && STExists(STPath(input, @"cc-pet.json"))) {
-        files = STRuntimeFiles(input).mutableCopy;
+        files = STRuntimeFiles(input, NULL).mutableCopy;
         manifest = [[NSJSONSerialization JSONObjectWithData:files[@"pet.json"] options:0 error:NULL] mutableCopy];
         config = [[NSJSONSerialization JSONObjectWithData:files[@"cc-pet.json"] options:0 error:NULL] mutableCopy];
         STRequire(CCPetsIntegerInRange(config[@"rows"], rows, rows), @"Package row count mismatch");
+        if ([config[@"behavior"] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary *behavior = [config[@"behavior"] mutableCopy];
+            for (NSString *key in @[ @"scan", @"track", @"emotes", @"rigid" ]) {
+                NSNumber *flag = CCPetsBehaviorFlag(behavior[key]);
+                if (flag) behavior[key] = flag;
+            }
+            config[@"behavior"] = behavior;
+        }
         [files removeObjectsForKeys:@[ @"pet.json", @"cc-pet.json", manifest[@"spritesheetPath"] ]];
     }
     if (!revision) {
@@ -221,14 +228,16 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
             if (STExists(STPath(o[@"layers"], @"breathing.json"))) behavior[@"motion"] = @"layered";
             config[@"behavior"] = behavior;
         }
-        NSUInteger budget = STPixelBudget;
+        NSUInteger budget = CCPetsStripPixelLimit;
         poses = LoadLayers(o[@"layers"], config, files, &budget);
         NSMutableArray *clock = [NSMutableArray array];
         for (NSUInteger i = 0; i < poses.count; i++)
             [clock addObject:@100];
         times = clock;
     }
-    NSDictionary *clips = LoadClips(o[@"clips"], config, files, o[@"personality"], command);
+    NSUInteger remaining = CCPetsExtensionPixelBudget;
+    NSDictionary *clips = LoadClips(o[@"clips"], config, files, o[@"personality"], command, &remaining);
+    NSDictionary *pixelBudget = STBudgetReport(remaining);
     if (clips[@"idle"]) {
         poses = clips[@"idle"];
         times = config[@"clips"][@"idle"][@"durationsMs"];
@@ -254,7 +263,7 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
     files[@"install-source.json"] = STJSON(origin);
     for (NSString *file in files)
         STWrite(files[file], STPath(out, file));
-    STPreview(out, original ?: sheet, sheet, config, poses, times, fresh, o[@"rows"] != nil);
+    STPreview(out, original ?: sheet, sheet, config, poses, times, fresh, o[@"rows"] != nil, pixelBudget);
     for (NSString *key in clips) {
         if ([key isEqual:@"idle"] && !fresh && !revision) continue;
         STClipGIF(out, key, clips[key], config[@"clips"][key][@"durationsMs"],
@@ -266,9 +275,13 @@ NSDictionary *STPackage(NSString *out, NSString *input, NSString *command, NSDic
         if (o[@"layers"]) [updated addObject:@"layers"];
         return @{
             @"package" : out,
+            @"pixelBudget" : pixelBudget,
             @"updated" : [updated sortedArrayUsingSelector:@selector(compare:)],
             @"warnings" : review[@"warnings"]
         };
     }
-    return config;
+    // Report CLI diagnostics without adding fields to the runtime sidecar.
+    NSMutableDictionary *result = config.mutableCopy;
+    result[@"pixelBudget"] = pixelBudget;
+    return result;
 }

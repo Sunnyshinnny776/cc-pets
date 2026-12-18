@@ -8,6 +8,7 @@
 static void PrintHelp(void) {
     puts(L(@"Usage: cc-pets studio <command> [options]").UTF8String);
     puts("  workspace NAME\n"
+         "  budget PACKAGE_DIR\n"
          "  inspect SOURCE OUTPUT.png [--references]\n"
          "  inspect SOURCE OUTPUT_DIR --export-layers\n"
          "  plan SOURCE OUTPUT --kind KIND [--actions NAME ...] [--features NAME ...] [--personality STYLE]\n"
@@ -42,6 +43,7 @@ static NSNumber *Number(NSString *text, BOOL integer) {
 static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutableArray *positional) {
     NSDictionary *allowed = @{
         @"workspace" : @"",
+        @"budget" : @"",
         @"install" : @"mode",
         @"inspect" : @"references export-layers",
         @"plan" : @"kind actions features personality new directions",
@@ -72,7 +74,7 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
         if (o[key]) STFail(@"Repeated option: %@", arg);
         if (toggle ||
             [@[ @"references", @"export-layers", @"smooth", @"dark-fur-edges", @"new", @"directions" ] containsObject:key]) {
-            o[key] = @(!negative);
+            o[key] = negative ? @NO : @YES;
         } else if ([key isEqual:@"actions"] || [key isEqual:@"features"]) {
             NSMutableArray *names = [NSMutableArray array];
             while (i + 1 < args.count && ![args[i + 1] hasPrefix:@"--"])
@@ -93,7 +95,8 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
         }
     }
     NSUInteger n = positional.count;
-    if ([command isEqual:@"workspace"] ? n != 1 : [command isEqual:@"install"] ? (n < 1 || n > 2) : n != 2)
+    BOOL single = [command isEqual:@"workspace"] || [command isEqual:@"budget"];
+    if (single ? n != 1 : [command isEqual:@"install"] ? (n < 1 || n > 2) : n != 2)
         STFail(@"Invalid arguments for %@. See cc-pets studio --help", command);
     if ([command isEqual:@"plan"] && !o[@"kind"]) STFail(@"plan requires --kind");
     if (o[@"references"] && o[@"export-layers"]) STFail(@"Choose --references or --export-layers");
@@ -115,6 +118,11 @@ static NSDictionary *Parse(NSString *command, NSArray<NSString *> *args, NSMutab
 
 static NSDictionary *Run(NSString *command, NSArray *p, NSDictionary *o) {
     NSString *input = o[@"new"] ? STName(p[0]) : STAbsolute(p[0]);
+    if ([command isEqual:@"budget"]) {
+        NSUInteger remaining;
+        STRuntimeFiles(input, &remaining);
+        return @{@"pixelBudget" : STBudgetReport(remaining)};
+    }
     if ([command isEqual:@"install"]) return STInstall(input, p.count == 2 ? p[1] : nil, o[@"mode"] ?: @"add");
     NSString *output = STAbsolute(p[1]);
     STRun(output);
@@ -191,7 +199,15 @@ int CCPetsStudioMain(NSArray<NSString *> *arguments) {
         if ([command isEqual:@"workspace"])
             puts(STWorkspace(p.firstObject).UTF8String);
         else {
-            NSData *output = STJSON(Run(command, p, opts));
+            NSDictionary *result = Run(command, p, opts);
+            NSDictionary *budget = result[@"pixelBudget"];
+            if ([budget[@"nearLimit"] boolValue])
+                fprintf(stderr, "Warning: extension pixel budget at %.2f%% (%lu pixels remaining).\n",
+                        [budget[@"usedPercent"] doubleValue], [budget[@"remaining"] unsignedLongValue]);
+            if ([budget[@"exceedsLegacyLimit"] boolValue])
+                fprintf(stderr, "Warning: older clients with a %d-pixel budget may skip animations.\n",
+                        CCPetsLegacyPixelBudget);
+            NSData *output = STJSON(result);
             fwrite(output.bytes, 1, output.length, stdout);
             putchar('\n');
         }

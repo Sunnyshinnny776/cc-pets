@@ -40,7 +40,7 @@ workspace 返回独立的 `~/.cc-pets/workspace/<宠物名>/<时间戳-随机后
 
 - `--kind` 选择行为预设。非生物默认关闭额外呼吸、随机张望、鼠标跟随、连击表情和落地压扁。原图自带待机继续播放。保持固定姿势用 `--idle-frame 0`，编号以选帧结果为准。
 - 呼吸按素材选择。人形和动物默认 `--motion subtle`，使用脚底固定的轻微起伏。有静态主体图层并能确认胸腹位置时，按[分层呼吸](references/hd-clips.md#分层呼吸)在图层目录制作 `breathing.json`，自动启用 `layered`。不确定胸腹范围时保持 subtle。原动画已包含明显呼吸时用 `none`，需要整体悬浮时用 `hover`。旧名 `breathe` 兼容 subtle。
-- `--scan`、`--track`（仅 v2）、`--emotes`、`--rigid` 可用对应的 `--no-…` 关闭。仅第 4 行适合自发播放时才允许 scan。
+- `--scan`、`--track`（仅 v2）、`--emotes`、`--rigid` 可用对应的 `--no-…` 关闭。仅第 4 行适合自发播放时才允许 scan。验收这四项时核对 JSON 布尔值。新版客户端也能读取旧包中的数字 0 和 1，无需改原包。
 - 自然眨眼优先用[眼睛与偶发动作](references/hd-clips.md#眼睛与偶发动作)的独立图层。先确认帮助中有 `--export-layers`。已有分层用 `inspect --export-layers` 导出，再用 `repair --layers` 更新。保留旧动作和跟随设置。不要把随机播放的 `blink.png` 当作已完成自然眨眼，也不要加速整身动作模拟眨眼。
 - 无分层且闭眼或熄灯帧和正常帧姿势匹配时才用 `--blink CLOSED OPEN`，编号从零开始。基础表眨眼替换、固定帧、独立待机条带和分层待机互斥。内置 ByteMochi 已是完整高清版，不要把它降级为仅含基础表的副本。
 - 插画可加 `--smooth`。深色毛发有白色轮廓光时才加 `--dark-fur-edges`。不要用于浅色角色、光晕和故意的白边。
@@ -77,6 +77,8 @@ cc-pets studio build "$SOURCE" "$WORK/package" --kind "$KIND"
 检测是启发式提示，不能识别人脸或保证覆盖所有运动。程序不擅自改画。对有意的漂浮、非人形或低对比度角色按实际预览判断。未处理的明显跳动要明确告诉用户，不能直接当成验收通过。
 
 ## 验收和安装
+
+在补动作前，若帮助列出 `budget` 且来源是含 `cc-pet.json` 的完整目录，运行 `cc-pets studio budget "$SOURCE"` 检查剩余容量。打包后核对返回值或 `idle-review.json` 的 `pixelBudget`，按[像素预算](references/hd-clips.md#像素预算)处理预警。交付时说明容量风险和旧版兼容限制。
 
 逐项对照制作前清单、成品 `cc-pet.json` 和实际预览。基础表核对行数和内容，动作核对 `clips`，部件逐个核对 `idleLayers.parts` 的数量、动作、遮挡和支点，呼吸核对 `behavior.motion` 和标定。复用或修复时也要检查原有能力是否丢失。工具只能核对配置，无法判断角色适配性和画面质量。
 

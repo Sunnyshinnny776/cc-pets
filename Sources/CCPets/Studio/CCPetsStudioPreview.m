@@ -222,7 +222,7 @@ void STClipGIF(NSString *out, NSString *name, NSArray<STImage *> *frames, NSArra
 }
 
 void STPreview(NSString *out, STSheet *original, STSheet *sheet, NSDictionary *config, NSArray<STImage *> *poses,
-               NSArray *times, BOOL newPet, BOOL showRows) {
+               NSArray *times, BOOL newPet, BOOL showRows, NSDictionary *budget) {
     BOOL smooth = [config[@"sampling"] isEqual:@"smooth"];
     NSDictionary *blink = config[@"blink"];
     NSArray<STImage *> *right = poses ?: sheet.idle;
@@ -293,6 +293,7 @@ void STPreview(NSString *out, STSheet *original, STSheet *sheet, NSDictionary *c
     STWrite(STJSON(
                 @{@"frames" : @(checked.count),
                   @"thresholdPct" : @1,
+                  @"pixelBudget" : budget,
                   @"warnings" : warnings}),
             STPath(out, @"idle-review.json"));
     if (warnings.count) fprintf(stderr, "Review idle motion in idle-review.json\n");
