@@ -9,5 +9,6 @@
 @property(readonly) NSArray<NSDictionary *> *profiles;
 - (void)start;
 - (void)refreshNow;
+- (void)refreshAfterActivityForProfile:(NSString *)profileID;
 - (void)stop;
 @end

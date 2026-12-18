@@ -16,5 +16,6 @@ NSString *OnlineAgentSessionKey(id provider, id profileID, id tty);
 NSString *SessionDisplayState(NSString *state, NSTimeInterval timestamp, NSTimeInterval now);
 BOOL AppendAgentEventRecord(NSDictionary *record);
 BOOL HookValueIndicatesFailure(id value);
-int RecordHookEvent(void);
+NSDictionary *ReadHookPayload(void);
+int RecordHookEvent(NSDictionary *payload, NSString *provider, NSNumber *clientPID);
 int RecordProviderEvent(void);

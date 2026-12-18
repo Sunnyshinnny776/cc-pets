@@ -61,7 +61,7 @@ See the [changelog](./CHANGELOG.md) and [release notes](./docs/release-notes-v2.
   its `cc-pets` commands, hooks and CC Bridge run natively
 - A configured copy of Codex, Claude Code, or Antigravity CLI (`agy`)
 - zsh
-- Xcode Command Line Tools (`xcode-select --install`)
+- For builds from source, Xcode Command Line Tools (`xcode-select --install`)
 
 ## Installation
 
@@ -78,7 +78,7 @@ agy
 ```
 
 The `--allow-scripts=cc-pets` option allows recent npm versions to run the
-package's `postinstall`. That step builds the native app, installs the supported hook
+package's `postinstall`. That step verifies the publisher-signed universal app and CLI, installs the supported hook
 integrations, configures shell shims, and installs `~/Applications/CC Pets.app`.
 If npm installed the package without running its scripts, initialize it manually:
 
@@ -106,11 +106,13 @@ the list after 60 idle seconds.
 
 Every hook status card is clickable. The circular status icon lists up to eight
 recent online Agent terminal sessions. Terminal.app and iTerm2 are selected
-precisely by TTY; Ghostty 1.4+ also selects the exact tab and split. VS Code and
+precisely by TTY; Ghostty 1.4+ also selects the exact tab and split. Rex selects
+the session; turn on Remote Control in Rex Settings → General to select the tab
+as well. Sessions on remote Rex hosts are not supported. VS Code and
 JetBrains IDEs use their bundled extensions for exact terminal selection. Without
 an extension, or for Warp, WezTerm and older Ghostty versions, the owning app is
-brought forward. macOS may request Automation permission for Terminal.app, iTerm2
-and Ghostty. Manage permissions and extensions in Settings → Terminal Jump.
+brought forward. macOS may request Automation permission for Terminal.app, iTerm2,
+Ghostty and Rex. Manage permissions and extensions in Settings → Terminal Jump.
 
 ### Install from source
 
@@ -230,7 +232,7 @@ and delivery details, and the [unreleased changelog](./CHANGELOG.md#unreleased) 
 ## Commands
 
 ```bash
-cc-pets build                 # Build the native app.
+cc-pets build                 # Verify the packaged runtime, or rebuild a source checkout.
 cc-pets                       # Start independently from a CLI session.
 cc-pets --foreground          # Run in the foreground for debugging.
 cc-pets --version             # Print the installed version.
@@ -238,7 +240,7 @@ cc-pets --status              # Print parsed Codex quota data.
 cc-pets --history             # Print local quota history as JSON.
 cc-pets clean                 # Remove rebuildable state and caches.
 cc-pets doctor                # Check the installation and integrations, with fixes.
-cc-pets open [page]           # Open the Main menu (pages: overview, sessions, usage, pet, accounts, alerts, general, diagnostics).
+cc-pets open [page]           # Open the Main menu (pages: overview, sessions, bridge, usage, pet, accounts, alerts, general, diagnostics).
 cc-pets paths                 # List where settings, caches and data are stored.
 
 cc-pets pet search otter      # Search the configured asset source.
@@ -344,6 +346,7 @@ window for your sessions, usage and settings. Open it from the right-click menu
 cc-pets open               # the page you used last
 cc-pets open overview
 cc-pets open sessions
+cc-pets open bridge
 cc-pets open usage
 cc-pets open accounts
 cc-pets open general       # also: pet, accounts, alerts, diagnostics
@@ -354,7 +357,7 @@ cc-pets open general       # also: pet, accounts, alerts, diagnostics
 </p>
 
 - **Sidebar** — the current pet, animated, with its status, then two groups: **Workbench**
-  (Overview, Sessions, Usage, Pet, Multi-Account) and **General** (Alerts,
+  (Overview, Sessions, Bridge, Usage, Pet, Multi-Account) and **General** (Alerts,
   Settings). Diagnostics sits at the bottom with a badge when something needs fixing.
 - **Overview** — the pet and what it is doing, today's total usage with input, output, cached input and requests,
   a notice when diagnostics found problems, and compact account cards using the hover
@@ -369,8 +372,8 @@ cc-pets open general       # also: pet, accounts, alerts, diagnostics
   display. Unknown authentication keeps manual switching available. Detection runs in the
   background without retaining keys or authentication command output.
 - **Sessions** — the Agent sessions online right now (sessions waiting for
-  approval first, each with **Go to Terminal**) and CC Bridge traffic: messages waiting in
-  an inbox and recent deliveries. Only who sent what to whom is shown, never the message.
+  approval first, each with **Go to Terminal**).
+- **Bridge** — recent message activity, Slack remote connections, session behavior, tool approvals and message alerts.
 - **Usage** — local Claude Code, Codex, Antigravity CLI, and Antigravity App token usage for the last 7, 30 or 90 days. The All view includes every source, and Antigravity CLI and App each have a separate filter. The same
   five numbers as the overview lead the page: total usage (input + cache write + output +
   cached input + background usage), input, output, cached input with its hit rate, and requests. Background usage from local Codex SQLite logs contributes to the total only, without an inferred token breakdown. The daily bar
@@ -378,15 +381,13 @@ cc-pets open general       # also: pet, accounts, alerts, diagnostics
   model, and hover a bar for that day's numbers. Everything is counted from local session
   logs; nothing is sent anywhere. A per-day archive keeps history after Claude Code prunes
   old transcripts.
-- **Multi-Account** — add Claude, Codex, or Antigravity CLI Homes, view paths and integration status, and manage repairs, names, relocation and removal of custom Home integrations.
-- **Pet / Alerts / Settings** — every pet setting, split into three short pages (Pet:
-  picker, deletion of unselected custom pets with confirmation, size, chatter, click reactions and Codex import; Alerts: notifications, the status
-  card and system status; Settings: language, display location, panel appearance, the hover panel's quota card order and the pet sprites folder), plus finer controls such as the click-reaction thresholds and a
+- **Multi-Account** — add Claude, Codex, or Antigravity CLI Homes, view paths and integration status, and manage repairs, names, relocation and removal of custom Home integrations. Under **Hover Panel**, choose each account’s usage display mode and reorder quota cards.
+- **Pet / Alerts / Settings** — pet preferences grouped by purpose (Pet:
+  picker, deletion of unselected custom pets with confirmation, size, chatter, click reactions and Codex import; Alerts: notifications and the status
+  card; Settings: language, window appearance, system status, display location, panel appearance and the pet sprites folder), plus finer controls such as the click-reaction thresholds and a
   continuous glass dimming slider (the menu keeps its four presets). Changes apply to the
-  desktop pet immediately, and changes made in the menu show up here. Options that rewrite
-  Claude Code / Codex configuration (enabling CC Bridge, auto-approve) stay in the
-  right-click menu. The right-click menu keeps only the everyday items: Pets, Pet Size,
-  Show Status Card, Usage Display, Panel Theme and CC Bridge.
+  desktop pet immediately, and changes made in the menu show up here. The right-click menu keeps only the everyday items: Pets, Pet Size,
+  Show Status Card, Usage Display and Panel Theme.
 - **Diagnostics** — the same checks as `cc-pets doctor`, problems first: each with its area,
   the suggested fix command and a copy button. Passing checks fold into one line. The PATH
   order check only points you to `cc-pets doctor` in a terminal, since the pet's own PATH
@@ -422,7 +423,7 @@ menu bar status icon follows Settings → Show In independently of this window.
   first one in the session list, so the next click goes to the next one). ⌥-click still opens
   the panel, and the panel opens as usual when that session's terminal can't be resolved.
 - **Right-click** (or Control-click) opens the same menu as right-clicking the pet, including
-  the CC Bridge switches and **Quit**.
+  **Main menu** and **Quit**.
 - The icon is an outlined terminal window with a `>_` prompt that takes the status card's color:
   normal menu bar color while idle, blue while an agent works, green after a task completes and
   red after a failure. Awaiting approval, the only state that needs you, shows orange `•••`. It returns to the normal
@@ -495,6 +496,83 @@ The first nine rows contain idle, right drag, left drag, right-side interaction,
 head, pocket, feet, click, and left-side interaction animations. The two v2 rows
 add 16-direction mouse tracking while idle.
 
+### AI Studio
+
+Open **Main menu → Pet → AI Studio** and click **Install** for the client you use.
+Start a new session in that client and paste a prompt to create a pet, upgrade a
+pet, add an animation or repair artwork. The workspace also opens from this page.
+New artwork requires image generation or your own images.
+
+The app bundles [cc-pets-studio](skills/cc-pets-studio/SKILL.md) for offline
+installation. Each client is opt-in. App updates leave client installations
+alone. Use this page to check versions, update or uninstall a managed skill.
+Local edits are backed up to `~/.cc-pets/skill-backups/` after confirmation.
+Manual installations, pets and workspace files are preserved.
+
+| Client | Installation directory |
+|---|---|
+| [Codex CLI](https://developers.openai.com/codex/skills) | `~/.agents/skills/cc-pets-studio/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
+
+**Make an enhanced copy.** Studio supports the same [idle layers](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作) as ByteMochi.
+Add aligned eye patches for natural blinking and optional gaze shifts, or separate parts for occasional twitches and tail swishes.
+Existing full-body blink clips remain random gestures until eye layers are added.
+Run the native `cc-pets studio` command directly or let your agent use the skill.
+Update older installations in AI Studio. The example uses the assets installed with the app.
+
+```sh
+sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
+work="$(cc-pets studio workspace ByteMochi)"
+cc-pets studio inspect "$sheet" "$work/idle.png"
+cc-pets studio plan "$sheet" "$work/plan" --kind creature
+```
+
+ByteMochi already includes high-resolution artwork, layers and gestures. For layered pets, export the parts with
+`cc-pets studio inspect "$sheet" "$work/layers" --export-layers`. After editing, run
+`cc-pets studio repair "$sheet" "$work/package" --layers "$work/layers"` to preserve the other gestures and settings.
+
+For pets without layers, use the pet directory as the source and check the numbered poses in `idle.png` first.
+For a matching blink pair, run `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
+frame followed by the matching open frame. Illustrations can use `--smooth`
+to change scaling. Review `preview.gif` in the new folder (original on the
+left) and check `idle-review.json` for motion between adjacent poses, including
+the loop seam. Choose one installation mode after review.
+
+- **Add** with `cc-pets studio install "$work/package" --mode add`. The new
+  name is the original name plus `-HD`. An existing destination stops installation.
+- **Replace** an installed external pet with `cc-pets studio install "$work/package" --mode replace`.
+  The installer moves the entire original directory to `backup-*/<name>/` in this run
+  before publishing the new version under the original name. It attempts to
+  restore the backup if publication fails.
+
+Only runtime files go into `~/.cc-pets/pets/`. Drafts and previews stay in
+`~/.cc-pets/workspace/<name>/<run>/`. The optional `cc-pet.json`
+is bound to the sheet's hash, so rebuild it after changing the image. Older
+versions ignore it.
+
+For a nonliving character, use `--kind machine`, `--kind object` or `--kind abstract`.
+These keep the original sprite animation and disable extra breathing, spontaneous
+glances, cursor tracking, multi-click emotions and landing squash. For a stationary
+object, add `--idle-frame 0` after checking that frame. Use `--track` to opt into
+existing v2 directions. Standby requires an explicit clip.
+
+The plan contains a reference sheet and a list of artwork to supply. The [asset guide](skills/cc-pets-studio/references/hd-clips.md)
+covers full row assembly, independent layers and optional standby, resume and accent clips.
+For [individual gestures](skills/cc-pets-studio/references/gestures.md) with
+weights and cooldowns, try `--kind humanoid --personality lazy --actions yawn stretch chin-rest` when planning.
+`--actions` replaces the default list. For a full build, the skill assesses each visible part,
+expression, gesture and state, including movements specific to the character.
+Use `plan` with options such as `--features blink gaze twitch twitch` to require a blink layer,
+gaze and two independent twitch layers. Pass the plan directory to `build --plan DIR` alongside
+the artwork. Studio rejects missing planned gestures and features. Review the previews for visual quality.
+
+Run `cc-pets studio budget "$work/package"` on a built package or an installed enhanced pet directory.
+Animation strips and idle layers share a 24-million-pixel budget, with a warning at 90% usage.
+Each strip and the combined layer atlas are limited to 12 million pixels each. The base sheet has a separate limit.
+Older clients may skip animations above 12 million pixels in total. New builds use JSON booleans for
+`scan`, `track`, `emotes` and `rigid`. The player also accepts 0 and 1 from older packages.
+
 ## Quota and local usage data
 
 Codex quota data comes from the official Codex App Server interface. CC Pets starts
@@ -523,8 +601,8 @@ override these with `CC_PETS_CODEX_HOME` and `CC_PETS_CLAUDE_CONFIG_DIR`.
 Antigravity CLI reads local transcripts from `~/.gemini/antigravity-cli/brain`, or from the registered
 CLI Home. Antigravity App reads the separate transcript folder at `~/.gemini/antigravity/brain`.
 CC Pets displays the two sets of Token and request counts separately. The hover panel also shows
-Antigravity alongside Codex and Claude, with its display mode under Hover Panel in Settings. Drag the
-providers under **Settings → Hover Panel → Quota Card Order** to change the card order. CC Pets reads subscription quota
+Antigravity alongside Codex and Claude, with its display mode under Hover Panel in Multi-Account. Drag the
+providers under **Multi-Account → Hover Panel → Quota Card Order** to change the card order. CC Pets reads subscription quota
 for each signed-in account through `agy -p /usage --output-format json` and displays the available
 five-hour and weekly windows once per account. API-key mode displays local usage.
 
@@ -576,7 +654,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown
 ## Pet assets
 
 This project does not operate an asset registry. The repository and npm package
-contain one original built-in asset, ByteMochi (`ByteMochi.webp`), distributed under the
+contain one original built-in pet, ByteMochi, distributed under the
 MIT License. All other assets are downloaded by the user to
 `~/.cc-pets/pets/<name>/` and are not part of this repository or npm package.
 

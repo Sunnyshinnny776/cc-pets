@@ -29,6 +29,16 @@
 或 `CC_PETS_NO_BUILD_CACHE=1 npm test`。该开关直接使用原始 clang 命令，不读写这份缓存。
 缓存位于现有构建缓存目录内，`cc-pets clean` 清理应用缓存时也会一并清理它。
 
+## npm 发布签名
+
+发布用的 Mac 需要在钥匙串中保留 `CC Pets Release` 身份和私钥。项目通过 `release-signing.sha1` 固定公开证书指纹。请为签名身份保留加密备份。
+
+运行 `npm pack` 测试、构建并签署双架构 App 和 CLI。普通版本将同一份已签名的 `Resources/RemoteHelper/cc-pets-remote` 嵌入 App。文件摘要固定在 `Resources/RemoteHelper/sha256`。CLI 和桌宠都调用这个辅助程序，钥匙串按辅助程序的代码哈希记录授权。源码安装会将配套辅助程序保存在已安装 App 旁的 `.cc-pets-remote` 目录；手动移动开发版 App 时需一并移动该目录。重新构建开发版后可能需要重新授权。
+
+Slack 是第一个平台。后续平台接入同一个辅助程序，各平台使用独立的钥匙串条目。需要更新辅助程序自身时，在签名 Mac 上运行 `zsh scripts/build-remote-helper.zsh --publisher Resources/RemoteHelper/cc-pets-remote`，一起审查新二进制和摘要。替换这个文件可能需要用户再次授权。普通桌宠更新直接复用它。验证迁移时，在「远程连接」中测试已有令牌，根据系统提示对两个条目授权，再升级一次确认能静默读取。
+
+在可访问钥匙串服务的 Mac 上运行 `zsh tests/remote-helper-upgrade.zsh`。该测试使用独立的临时文件钥匙串、关闭系统弹窗并模拟 Slack 网络响应，验证两个不同的宿主可沿用授权，替换后的辅助程序会被拒绝。
+
 ## 分支与发布规则
 
 在 `publish` 完成开发、修改、测试和测试版本准备。测试版本必须在 GitHub 标记为
@@ -89,8 +99,10 @@ GitHub Release API，所以发布后在 GitHub 网页上修改 Release 不会改
 ## 素材规范
 
 - 支持 PNG 或 WebP，背景必须透明。
-- 内置素材按 `8×9` 网格切分。外部 Codex/PetDex 素材支持
+- 内置 ByteMochi 素材包位于 `Sources/CCPets/Resources/ByteMochi/`。
+  精灵图为 `3072×3744`，按 `8×9` 网格切分，每格 `384×416`。外部标准 Codex/PetDex 素材支持
   `spriteVersionNumber` v1（`1536×1872`、`8×9`）和
   v2（`1536×2288`、`8×11`），每格均为 `192×208`。
-- 九行动画帧数依次为 `6/8/8/4/5/8/6/6/6`，未使用单元格必须保持透明。
+- 标准九行动画帧数依次为 `6/8/8/4/5/8/6/6/6`，未使用单元格必须保持透明。
+  ByteMochi 的第 4 行后四格用于庆祝动画。
 - 请在 Pull Request 中说明素材作者、来源和许可证。

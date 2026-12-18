@@ -53,6 +53,11 @@ NSDictionary *CCBridgeReadSession(id sessionId);
 NSArray<NSDictionary *> *CCBridgeListSessions(void);
 NSNumber *CCBridgeSessionHostPID(NSDictionary *session);
 void CCBridgeRemoveSession(id sessionId);
+// Applies a paired terminal only to the current registration and in hook order.
+BOOL CCBridgeSetSessionTerminal(NSString *session, NSDictionary *terminal, NSTimeInterval eventAt, NSNumber *registration);
+// 身份说明每个会话只给一次；换了宿主进程要重新给，此前的上下文不一定还在。
+BOOL CCBridgeIdentityProvided(NSDictionary *record);
+void CCBridgeMarkIdentityProvided(NSString *session);
 void CCBridgeRemoveSessionIfOffline(id sessionId);
 NSString *CCBridgeNormalizeSessionName(id value);
 // 仅对标记为自动生成的名字去掉账号段；自定义名字及旧记录保持原名。
@@ -82,11 +87,15 @@ NSString *CCBridgeEnqueueInbox(NSDictionary *message);
 NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *receiptPatch);
 // 认领并持有信箱锁：恢复上次未确认的 claimed；调用方必须在输出后 FinishInbox。
 NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId);
+// 按到达顺序取尽量多的消息（总量有上限，至少一条），不管提醒是否已排队。wait 为 NO 时锁繁忙返回空；
+// 为 YES 时拿不到锁会抛异常，所以返回空就表示信箱确实没有消息。
+NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait);
+// Antigravity：只取队首，且必须与提醒对应。
+NSArray<NSDictionary *> *CCBridgeClaimInboxHead(id sessionId, NSString *noticeID, NSString *wakeLine);
+NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *));
 // transport 非 nil 表示输出成功；nil 保留消息供重试。两种情况都会释放锁。
 void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSString *transport);
 NSUInteger CCBridgePendingCount(id sessionId);
-// 无锁查看信箱中最早的消息文件名，不读取或认领正文。
-NSString *CCBridgeOldestPendingMessageName(id sessionId);
 // 会话结束：信箱里还没投出去的消息标记为 undeliverable。
 void CCBridgeAbandonInbox(id sessionId);
 // 同上，但用于没有 SessionEnd 的离线会话（崩溃、被杀）：连同它的空闲订阅一起清掉；锁繁忙或会话又上线时不动。

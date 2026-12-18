@@ -47,7 +47,8 @@ static NSDictionary *TokenPayloadFromLine(NSData *lineData, NSDictionary **root)
     static NSData *marker;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        marker = [@"\"type\":\"token_count\"" dataUsingEncoding:NSUTF8StringEncoding];
+        // JSON 分隔符两侧允许空白，具体字段和类型由下方解析结果确认。
+        marker = [@"\"token_count\"" dataUsingEncoding:NSUTF8StringEncoding];
     });
     if ([lineData rangeOfData:marker options:0 range:NSMakeRange(0, lineData.length)].location ==
         NSNotFound) return nil;

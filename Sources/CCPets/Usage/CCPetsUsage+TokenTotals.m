@@ -1,3 +1,7 @@
+#import <CommonCrypto/CommonDigest.h>
+#import <objc/runtime.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import "CCPetsUsage+Internal.h"
 
 static NSTimeInterval LineTimestamp(NSData *line) {
@@ -8,34 +12,62 @@ static NSTimeInterval LineTimestamp(NSData *line) {
     return date ? date.timeIntervalSince1970 : 0;
 }
 
-// 按块切行喂给 consume，返回消费掉的字节数（截止最后一个换行）。返回值就是下一次可以
-// 安全续读的偏移：结尾那半行还没写完，不能算进去。includeTail=YES 时残行照样交给
-// consume（一次性整篇扫描的调用方要它，最后一行未必有换行结尾）。
-unsigned long long EnumerateUsageLines(NSFileHandle *handle, BOOL includeTail,
-    void (^consume)(NSData *)) {
-    NSMutableData *pending = [NSMutableData data];
-    unsigned long long consumed = 0;
-    while (YES) {
-        NSData *chunk = [handle readDataOfLength:256 * 1024];
-        if (chunk.length == 0) break;
-        [pending appendData:chunk];
-        const uint8_t *bytes = pending.bytes;
-        NSUInteger lineStart = 0;
-        for (NSUInteger index = 0; index < pending.length; index++) {
-            if (bytes[index] != '\n') continue;
-            if (index > lineStart) {
-                consume([pending subdataWithRange:NSMakeRange(lineStart, index - lineStart)]);
-            }
-            lineStart = index + 1;
+// pending 只保存跨块的未完行。换行查找永远只在新字节上进行，不能每读一块就从头扫。
+NSMutableData *ConsumeUsageChunk(NSData *chunk, NSMutableData *pending, void (^consume)(NSData *)) {
+    if (!chunk.length) return pending;
+    const uint8_t *bytes = chunk.bytes;
+    const uint8_t *end = bytes + chunk.length;
+    const uint8_t *cursor = bytes;
+    while (cursor < end) {
+        const uint8_t *newline = memchr(cursor, '\n', end - cursor);
+        if (!newline) {
+            if (!pending) pending = [NSMutableData data];
+            [pending appendBytes:cursor length:end - cursor];
+            break;
         }
-        if (lineStart > 0) {
-            consumed += lineStart;
-            pending = [[pending subdataWithRange:NSMakeRange(
-                lineStart, pending.length - lineStart)] mutableCopy];
+        @autoreleasepool {
+            if (pending.length) {
+                [pending appendBytes:cursor length:newline - cursor];
+                consume(pending);
+                pending = nil;
+            } else if (newline != cursor) {
+                consume([chunk subdataWithRange:NSMakeRange(cursor - bytes, newline - cursor)]);
+            }
+        }
+        cursor = newline + 1;
+    }
+    return pending;
+}
+
+// 固定本轮可读字节数。写入端并发追加的部分留到下一轮，短读或失败不提交半份摘要。
+BOOL ReadUsageLinesWithTail(NSFileHandle *handle, unsigned long long limit,
+    void (^consume)(NSData *), unsigned long long *consumed, NSData **tail) {
+    NSMutableData *pending = nil;
+    unsigned long long read = 0;
+    while (read < limit) {
+        @autoreleasepool {
+            NSError *error = nil;
+            NSData *chunk = [handle readDataUpToLength:MIN(limit - read, UsageChunkSize) error:&error];
+            if (error) return NO;
+            if (!chunk.length) {
+                if (limit != ULLONG_MAX) return NO;
+                break;
+            }
+            read += chunk.length;
+            pending = ConsumeUsageChunk(chunk, pending, consume);
         }
     }
-    if (includeTail && pending.length > 0) consume(pending);
-    return consumed;
+    if (tail) *tail = pending;
+    *consumed = read - pending.length;
+    return YES;
+}
+
+BOOL ReadUsageLines(NSFileHandle *handle, unsigned long long limit, BOOL includeTail,
+    void (^consume)(NSData *), unsigned long long *consumed) {
+    NSData *tail = nil;
+    if (!ReadUsageLinesWithTail(handle, limit, consume, consumed, &tail)) return NO;
+    if (includeTail && tail.length) consume(tail);
+    return YES;
 }
 
 static void AddTokenCounts(NSMutableDictionary *target, NSDictionary *counts) {
@@ -59,12 +91,6 @@ static BOOL TokenTotalsDidReset(NSDictionary *totals, NSDictionary *previous) {
     return NO;
 }
 
-static NSDictionary *SummedSegmentTotals(NSArray<NSDictionary *> *segments) {
-    NSMutableDictionary *total = [NSMutableDictionary dictionary];
-    for (NSDictionary *segment in segments) AddTokenCounts(total, segment);
-    return total;
-}
-
 // 日桶除 Token 字段外还带 request_count，合并时要一起累加。
 static void AddDailyTokenCounts(NSMutableDictionary *target, NSDictionary *counts) {
     AddTokenCounts(target, counts);
@@ -77,10 +103,97 @@ static NSString *DayBucketKey(NSTimeInterval dayStart) {
     return [NSString stringWithFormat:@"%.0f", dayStart];
 }
 
-// 带模型的摘要条目的版本。2 起会话摘要多了 modelDays / model（按模型归属的日桶）。
-// 只有用量页（trackModels）要这两样：旧条目没法凭已有字段补出来，只能整篇重读——版本对不上就当没缓存。
-// 悬停面板不看模型，也不检查版本，升级后它的缓存照旧可用，不会在主线程上把会话全部重读一遍。
-static const NSInteger TokenSummaryVersion = 2;
+// 每条实际请求只保留时间和六项增量，缓存里没有会话正文。字段顺序与 TokenKeys 一致。
+// 只要调整记录布局或统计口径就要升级版本。旧缓存没有增量，必须从原始文件重建。
+static const NSInteger TokenSummaryVersion = 3;
+typedef struct {
+    double time;
+    uint64_t present;
+    uint64_t counts[6];
+} TokenDelta;
+
+static void AppendDelta(NSMutableData *timeline, double time, NSDictionary *increment) {
+    TokenDelta point = {.time = time};
+    const NSArray<NSString *> *keys = TokenKeys();
+    NSCAssert(keys.count == sizeof(point.counts) / sizeof(point.counts[0]), @"TokenDelta schema");
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSNumber *value = increment[keys[i]];
+        if (!value) continue;
+        point.present |= 1ULL << i;
+        point.counts[i] = value.unsignedLongLongValue;
+    }
+    [timeline appendBytes:&point length:sizeof point];
+}
+
+// 同名文件可能已轮转，原地截断后重写也可能增长到旧偏移之后。
+// 仅在续读时核对首尾各 4 KiB 的摘要，不保存日志原文。
+NSData *UsageSessionAnchor(int fd, off_t size) {
+    uint8_t bytes[8192];
+    size_t head = MIN((off_t)4096, size);
+    size_t tail = MIN((off_t)4096, size - (off_t)head);
+    if (head && pread(fd, bytes, head, 0) != (ssize_t)head) return nil;
+    if (tail && pread(fd, bytes + head, tail, size - tail) != (ssize_t)tail) return nil;
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes, (CC_LONG)(head + tail), hash);
+    return [NSData dataWithBytes:hash length:sizeof hash];
+}
+
+NSData *UsageRecordDigest(NSData *timeline) {
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(timeline.bytes, (CC_LONG)timeline.length, hash);
+    return [NSData dataWithBytes:hash length:sizeof hash];
+}
+
+static BOOL ValidCounts(NSDictionary *counts) {
+    if (![counts isKindOfClass:NSDictionary.class]) return NO;
+    for (id key in counts)
+        if (![key isKindOfClass:NSString.class] || ![counts[key] isKindOfClass:NSNumber.class]) return NO;
+    return YES;
+}
+
+static BOOL ValidBuckets(NSDictionary *days, BOOL byModel) {
+    if (![days isKindOfClass:NSDictionary.class]) return NO;
+    for (id key in days) {
+        if (![key isKindOfClass:NSString.class]) return NO;
+        if (byModel ? !ValidBuckets(days[key], NO) : !ValidCounts(days[key])) return NO;
+    }
+    return YES;
+}
+
+// 只标记当前进程里校验过的不可变快照。标记不会进入 plist，替换条目后必须重新校验。
+static char VerifiedSummary;
+static BOOL ValidSummary(NSDictionary *entry, BOOL trackModels) {
+    if (objc_getAssociatedObject(entry, &VerifiedSummary))
+        return !trackModels || [entry[@"tracksModels"] isEqual:@YES];
+    if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"v"] isEqual:@(TokenSummaryVersion)] ||
+        (trackModels && ![entry[@"tracksModels"] isEqual:@YES]) ||
+        ![entry[@"size"] isKindOfClass:NSNumber.class] ||
+        ![entry[@"offset"] isKindOfClass:NSNumber.class] ||
+        [entry[@"offset"] unsignedLongLongValue] > [entry[@"size"] unsignedLongLongValue] ||
+        ![entry[@"anchor"] isKindOfClass:NSData.class] ||
+        (entry[@"model"] && ![entry[@"model"] isKindOfClass:NSString.class])) return NO;
+    NSData *timeline = entry[@"timeline"];
+    if (![timeline isKindOfClass:NSData.class] || timeline.length % sizeof(TokenDelta) ||
+        ![entry[@"timelineHash"] isEqual:UsageRecordDigest(timeline)]) return NO;
+    if (!timeline.length) return !entry[@"total"] && !entry[@"lastRequestTotal"];
+    return ValidCounts(entry[@"total"]) && ValidCounts(entry[@"lastRequestTotal"]) &&
+        [entry[@"end"] isKindOfClass:NSNumber.class] && ValidBuckets(entry[@"days"], NO) &&
+        (![entry[@"tracksModels"] isEqual:@YES] || ValidBuckets(entry[@"modelDays"], YES));
+}
+
+static NSDictionary *VerifiedSnapshot(NSDictionary *entry) {
+    NSDictionary *snapshot = [entry copy];
+    objc_setAssociatedObject(snapshot, &VerifiedSummary, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return snapshot;
+}
+
+static NSDictionary *UsableSummary(NSDictionary *summary) {
+    return summary[@"total"] ? summary : nil;
+}
+
+static NSNumber *ModificationTime(const struct stat *info) {
+    return @(info->st_mtimespec.tv_sec * 1000000000LL + info->st_mtimespec.tv_nsec);
+}
 
 // 不是真实模型：Claude Code 给本地注入的消息打的占位名，没有对应的用量。
 BOOL IsPseudoModelName(NSString *model) {
@@ -93,7 +206,7 @@ static NSString *ModelFromTurnContextLine(NSData *lineData) {
     static NSData *marker;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        marker = [@"\"type\":\"turn_context\"" dataUsingEncoding:NSUTF8StringEncoding];
+        marker = [@"\"turn_context\"" dataUsingEncoding:NSUTF8StringEncoding];
     });
     if ([lineData rangeOfData:marker options:0 range:NSMakeRange(0, lineData.length)].location ==
         NSNotFound) return nil;
@@ -107,83 +220,70 @@ static NSString *ModelFromTurnContextLine(NSData *lineData) {
 
 static NSDictionary *TokenCountsBySubtracting(NSDictionary *totals, NSDictionary *baseline);
 
-// 分段必须整篇扫描（末行 total 不再够用），因此改成按偏移增量追读：活跃会话每轮只解析
-// 新增的那几行，段状态（各段末尾的累计值）留在缓存里续接。
-//
-// 解析时顺手把每条记录的增量摊到它所属的自然日（summary[@"days"]）。API 视图要画一个月的
-// 日曲线，如果改成按天各扫一遍窗口，跨天会话会被 PartialTokenTotals 整篇重读 31 次——
-// 实测本机每次刷新要多花 130ms，全落在主线程上，悬停时连拖动都会卡住。
-//
-// trackModels 只给用量页（后台线程）用：按 turn_context 把增量再分到模型名下。悬停面板走主线程、
-// 用不到模型，关掉后不碰 turn_context 行，省掉逐行查标记和对大行的 JSON 解析。
-NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache,
-    BOOL trackModels) {
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
-    unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
-    NSDictionary *cached = cache[url.path];
-    if (trackModels && cached && [cached[@"v"] integerValue] != TokenSummaryVersion) cached = nil;
-    // 没有 token_count 的会话（旧格式、被截断、刚创建）也会留下缓存条目，否则每一轮都要
-    // 把整篇重读一遍。文件长大后 size 变化自然会让缓存失效。
+// 同一批窗口只取一次快照。增量构建使用私有副本，读取失败时保留上一次完整结果。
+static NSDictionary *ReadSessionSummary(NSURL *url, NSMutableDictionary *cache,
+    BOOL trackModels, BOOL *failed) {
+    NSDictionary *prior = cache[url.path];
+    if (!ValidSummary(prior, trackModels)) prior = nil;
+    else if (!objc_getAssociatedObject(prior, &VerifiedSummary)) {
+        prior = VerifiedSnapshot(prior);
+        cache[url.path] = prior;
+    }
+    struct stat info;
+    if (stat(url.fileSystemRepresentation, &info) != 0 || !S_ISREG(info.st_mode))
+        return UsableSummary(prior);
+    unsigned long long size = info.st_size;
+    // prior 仅用于同一路径暂不可读时展示上次值。轮转或重写后绝不沿用旧偏移。
+    NSDictionary *cached = prior;
+    if (![cached[@"inode"] isEqual:@(info.st_ino)] || ![cached[@"device"] isEqual:@(info.st_dev)] ||
+        [cached[@"size"] unsignedLongLongValue] > size) cached = nil;
     if (cached && [cached[@"size"] unsignedLongLongValue] == size) {
-        return (cached[@"start"] && cached[@"total"]) ? cached : nil;
-    }
-
-    unsigned long long offset = 0;
-    NSMutableArray<NSDictionary *> *segments = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *requestTimestamps = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSMutableDictionary *> *days = [NSMutableDictionary dictionary];
-    // 日 -> 模型 -> 用量。模型跟着"当时生效的 turn_context"走：会话中途 /model 切换后，
-    // 后面的增量归新模型。追读时 currentModel 要跟着缓存一起续上，否则从中间续读的那段没人认领。
-    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSMutableDictionary *> *> *modelDays =
-        [NSMutableDictionary dictionary];
-    __block NSString *currentModel = nil;
-    __block NSNumber *start = nil;
-    __block NSTimeInterval last = 0;
-    __block NSDictionary *lastRequestTotal = nil;
-    if (cached) {
-        unsigned long long cachedOffset = [cached[@"offset"] unsignedLongLongValue];
-        // offset > size 只可能是文件被改写（截断/重建），旧的段全部作废，整篇重来。
-        if (cachedOffset <= size) {
-            offset = cachedOffset;
-            start = [cached[@"start"] isKindOfClass:NSNumber.class] ? cached[@"start"] : nil;
-            last = [cached[@"end"] doubleValue];
-            if ([cached[@"segments"] isKindOfClass:NSArray.class]) {
-                [segments addObjectsFromArray:cached[@"segments"]];
-            }
-            if ([cached[@"requestTimestamps"] isKindOfClass:NSArray.class]) {
-                [requestTimestamps addObjectsFromArray:cached[@"requestTimestamps"]];
-            }
-            if ([cached[@"days"] isKindOfClass:NSDictionary.class]) {
-                for (NSString *key in (NSDictionary *)cached[@"days"]) {
-                    days[key] = [cached[@"days"][key] mutableCopy];
-                }
-            }
-            lastRequestTotal = [cached[@"lastRequestTotal"] isKindOfClass:NSDictionary.class]
-                ? cached[@"lastRequestTotal"] : nil;
-            currentModel = trackModels && [cached[@"model"] isKindOfClass:NSString.class]
-                ? cached[@"model"] : nil;
-            NSDictionary *cachedModelDays = trackModels &&
-                [cached[@"modelDays"] isKindOfClass:NSDictionary.class] ? cached[@"modelDays"] : nil;
-            for (NSString *dayKey in cachedModelDays) {
-                NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
-                for (NSString *model in cachedModelDays[dayKey]) {
-                    perModel[model] = [cachedModelDays[dayKey][model] mutableCopy];
-                }
-                modelDays[dayKey] = perModel;
-            }
+        if ([cached[@"mtime"] isEqual:ModificationTime(&info)]) {
+            if (failed) *failed = NO;
+            return UsableSummary(cached);
         }
+        cached = nil;
     }
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+    if (!handle) return UsableSummary(prior);
+    int fd = handle.fileDescriptor;
+    struct stat opened;
+    if (fstat(fd, &opened) || opened.st_ino != info.st_ino || opened.st_dev != info.st_dev ||
+        opened.st_size < info.st_size) {
+        [handle closeFile];
+        return UsableSummary(prior);
+    }
+    if (cached && ![cached[@"anchor"] isEqual:UsageSessionAnchor(fd, [cached[@"size"] longLongValue])])
+        cached = nil;
+    NSData *anchor = UsageSessionAnchor(fd, info.st_size);
+    unsigned long long offset = [cached[@"offset"] unsignedLongLongValue];
+    if (!anchor || (offset && ![handle seekToOffset:offset error:nil])) {
+        [handle closeFile];
+        return UsableSummary(prior);
+    }
+    NSMutableData *timeline = [cached[@"timeline"] mutableCopy] ?: [NSMutableData data];
+    NSMutableDictionary *totalCounts = [cached[@"total"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *days = [cached[@"days"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *modelDays = trackModels ? [cached[@"modelDays"] mutableCopy] : nil;
+    if (trackModels && !modelDays) modelDays = [NSMutableDictionary dictionary];
+    for (NSString *key in days.allKeys) days[key] = [days[key] mutableCopy];
+    for (NSString *key in modelDays.allKeys) {
+        NSMutableDictionary *models = [modelDays[key] mutableCopy];
+        for (NSString *name in models.allKeys) models[name] = [models[name] mutableCopy];
+        modelDays[key] = models;
+    }
+    __block NSString *currentModel = cached[@"model"];
+    __block NSNumber *start = cached[@"start"];
+    __block NSTimeInterval last = [cached[@"end"] doubleValue];
+    __block NSDictionary *lastRequestTotal = cached[@"lastRequestTotal"];
 
     NSCalendar *calendar = NSCalendar.currentCalendar;
-    // 会话内记录是按时间递增写入的，日边界只在跨天那一条上重算，不必每条都问日历。
     __block NSTimeInterval bucketStart = 0;
     __block NSTimeInterval bucketEnd = 0;
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-    if (!handle) return nil;
-    if (offset > 0) [handle seekToFileOffset:offset];
-    unsigned long long consumed = EnumerateUsageLines(handle, NO, ^(NSData *line) {
-        // 会话起点取文件第一条带 timestamp 的行，不限于 token_count：它决定这个会话算不算
-        // 整段落在窗口内。找到之后就不再对普通行做 JSON 解析。
+    unsigned long long consumed = 0;
+    // 末行若已是完整 JSON 就可以计入。偏移仍停在最后一个换行，补换行时累计快照去重。
+    BOOL complete = ReadUsageLines(handle, size - offset, YES, ^(NSData *line) {
+        // 会话起点取文件第一条带 timestamp 的行，不限于 token_count。
         if (!start) {
             NSTimeInterval timestamp = LineTimestamp(line);
             if (timestamp > 0) start = @(timestamp);
@@ -200,10 +300,13 @@ NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache
         // Codex 会重复写同一份累计快照，事件行数不能直接当调用次数。累计值发生变化才代表
         // 一次新的模型响应；上下文压缩导致累计值归零时同样会被识别为新响应。
         BOOL newRequest = !lastRequestTotal || ![total isEqualToDictionary:lastRequestTotal];
-        if (newRequest) [requestTimestamps addObject:record[@"timestamp"]];
-        // 段内用累计值相减、归零时整份计入，与 TokenSessionSummary 的分段口径一致：
-        // 逐条增量相加会收敛回段末的累计值，因此日桶之和等于 summary[@"total"]。
-        NSDictionary *increment = TokenCountsBySubtracting(total, lastRequestTotal);
+        // 归零开始新段，先前的基线对整段失效。日桶、模型、窗口共用同一条增量。
+        NSDictionary *increment = TokenTotalsDidReset(total, lastRequestTotal)
+            ? total : TokenCountsBySubtracting(total, lastRequestTotal);
+        if (newRequest) {
+            AppendDelta(timeline, last, increment);
+            AddTokenCounts(totalCounts, increment);
+        }
         if (last < bucketStart || last >= bucketEnd) {
             NSDate *dayStart = [calendar startOfDayForDate:[NSDate dateWithTimeIntervalSince1970:last]];
             NSDate *next = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:dayStart
@@ -240,41 +343,36 @@ NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache
             }
         }
         lastRequestTotal = total;
-        NSDictionary *previous = segments.lastObject;
-        if (!previous || TokenTotalsDidReset(total, previous)) [segments addObject:total];
-        else segments[segments.count - 1] = total;
-    });
+    }, &consumed);
+    struct stat after;
+    BOOL stable = complete && !fstat(fd, &after) && after.st_size >= info.st_size &&
+        (after.st_size > info.st_size || [ModificationTime(&after) isEqual:ModificationTime(&info)]) &&
+        [anchor isEqual:UsageSessionAnchor(fd, info.st_size)];
     [handle closeFile];
+    if (!stable) return UsableSummary(prior);
 
-    NSMutableDictionary *summary = [@{@"size": @(size), @"offset": @(offset + consumed)} mutableCopy];
-    // 不跟踪模型的条目不打版本：它没有 modelDays，用量页读到时要当没缓存、整篇重读。
-    if (trackModels) summary[@"v"] = @(TokenSummaryVersion);
+    NSMutableDictionary *summary = [@{
+        @"v": @(TokenSummaryVersion), @"tracksModels": @(trackModels),
+        @"size": @(size), @"offset": @(offset + consumed), @"anchor": anchor,
+        @"device": @(info.st_dev), @"inode": @(info.st_ino), @"mtime": ModificationTime(&info),
+        @"timeline": [timeline copy], @"timelineHash": UsageRecordDigest(timeline)
+    } mutableCopy];
     if (currentModel) summary[@"model"] = currentModel;
     if (start) summary[@"start"] = start;
-    if (segments.count > 0) {
-        summary[@"segments"] = [segments copy];
+    if (lastRequestTotal) {
         summary[@"end"] = @(last);
-        summary[@"total"] = SummedSegmentTotals(segments);
-        summary[@"requestTimestamps"] = [requestTimestamps copy];
-        // 冻结成不可变，避免下一轮增量追读时改到已经交给调用方的那份。
-        NSMutableDictionary *frozenDays = [NSMutableDictionary dictionaryWithCapacity:days.count];
-        for (NSString *key in days) frozenDays[key] = [days[key] copy];
-        summary[@"days"] = [frozenDays copy];
-        NSMutableDictionary *frozenModelDays = [NSMutableDictionary dictionaryWithCapacity:modelDays.count];
-        for (NSString *dayKey in modelDays) {
-            NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
-            for (NSString *model in modelDays[dayKey]) perModel[model] = [modelDays[dayKey][model] copy];
-            frozenModelDays[dayKey] = [perModel copy];
-        }
-        if (trackModels) summary[@"modelDays"] = [frozenModelDays copy];
-        if (lastRequestTotal) summary[@"lastRequestTotal"] = lastRequestTotal;
+        summary[@"total"] = [totalCounts copy];
+        summary[@"lastRequestTotal"] = lastRequestTotal;
+        summary[@"days"] = [days copy];
+        if (trackModels) summary[@"modelDays"] = [modelDays copy];
     }
-    cache[url.path] = summary;
-    return (start && summary[@"total"]) ? summary : nil;
+    cache[url.path] = VerifiedSnapshot(summary);
+    if (failed) *failed = NO;
+    return UsableSummary(cache[url.path]);
 }
 
-static NSDictionary *TokenSessionSummary(NSURL *url, NSMutableDictionary *cache) {
-    return TokenSessionSummaryTracking(url, cache, NO);
+NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache, BOOL trackModels) {
+    return ReadSessionSummary(url, cache, trackModels, NULL);
 }
 
 // 累计值相减，而不是累加窗口内的 last_token_usage：Codex 会把同一份 token_count
@@ -289,36 +387,6 @@ static NSDictionary *TokenCountsBySubtracting(NSDictionary *totals, NSDictionary
         unsigned long long previous = [baseline[key] unsignedLongLongValue];
         result[key] = @(current >= previous ? current - previous : current);
     }
-    return result;
-}
-
-// 跨窗口起点的会话只算窗口内的增量。分段规则与 TokenSessionSummary 一致：累计值一旦
-// 归零，窗口起点之前取到的基线就作废了，后面那一段要从 0 起算，段与段的增量再相加。
-static NSDictionary *PartialTokenTotals(NSURL *url, NSTimeInterval start, NSTimeInterval end) {
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-    if (!handle) return nil;
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
-    __block NSDictionary *previous = nil;
-    __block NSDictionary *baseline = nil;
-    __block NSDictionary *inside = nil;
-    // 窗口内一条 token_count 都没有的段不贡献任何用量。
-    void (^flush)(void) = ^{
-        if (inside) AddTokenCounts(result, TokenCountsBySubtracting(inside, baseline));
-        baseline = nil;
-        inside = nil;
-    };
-    EnumerateUsageLines(handle, YES, ^(NSData *line) {
-        NSDictionary *record = TokenRecordFromLine(line);
-        NSDictionary *total = record[@"total"];
-        if (!total) return;
-        if (previous && TokenTotalsDidReset(total, previous)) flush();
-        previous = total;
-        NSTimeInterval timestamp = [record[@"timestamp"] doubleValue];
-        if (timestamp < start) baseline = total;
-        else if (timestamp < end) inside = total;
-    });
-    flush();
-    [handle closeFile];
     return result;
 }
 
@@ -342,7 +410,7 @@ static BOOL TokenWindowForQuota(NSDictionary *quota, double fallbackMinutes,
 
 // 官方窗口拿不到时（账号根本没有这个窗口、缺 resets_at、或窗口已过期），Token 依然是
 // 本机自己数出来的，没有理由跟着变成 `--`。退化成按本机时钟往回推的滚动窗口。
-// 终点向上对齐到 10 分钟：起点每秒都在动的话，分片缓存的键每轮都变，跨界会话会被整篇重扫。
+// 沿用向上对齐到 10 分钟的窗口边界。
 static const NSTimeInterval TokenFallbackGranularity = 600;
 static void RollingWindowForMinutes(double minutes, NSTimeInterval *outStart, NSTimeInterval *outEnd) {
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -360,9 +428,6 @@ BOOL TokenWindowOrFallback(NSDictionary *quota, double fallbackMinutes,
 
 // 面板要并列展示两家数据，而两家的 resets_at 并不一致（实测能差 2 天以上），
 // 所以汇总另用一组与订阅完全脱钩的自然日窗口，保证两家的时间口径一致。
-//
-// 取自然日边界而不是"从现在往回推 N 秒"，是因为分片缓存的键里含窗口起点：起点每秒
-// 都在动的话，跨界会话每一轮都要整篇重扫；对齐到零点后起点一天之内不变，缓存才能命中。
 void RollingTokenWindows(NSTimeInterval *todayStart, NSTimeInterval *weekStart,
     NSTimeInterval *end) {
     NSDate *now = NSDate.date;
@@ -375,9 +440,6 @@ void RollingTokenWindows(NSTimeInterval *todayStart, NSTimeInterval *weekStart,
         *weekStart = (start ?: midnight).timeIntervalSince1970;
     }
     // 时钟轻微前后跳动时，不要把刚落盘的记录挡在窗口外，因此终点先留出 60 秒余量。
-    // 之后再向上对齐到 10 分钟：分片缓存的键里同时含起点和终点，终点每秒都在动的话，
-    // 键每一轮都是新的，起点对齐到零点省下的那次命中会被它整个抵消——跨界会话照样
-    // 每轮重扫，而且上一轮写下的分片还会被 PruneTokenCache 当成过期窗口清掉。
     if (end) {
         *end = ceil((now.timeIntervalSince1970 + 60) / TokenFallbackGranularity) *
             TokenFallbackGranularity;
@@ -415,73 +477,60 @@ NSDictionary *CalendarMonthWindows(NSTimeInterval alignedEnd) {
             previousComparableEnd.timeIntervalSince1970)) };
 }
 
-NSString *PartialTokenKey(NSTimeInterval start, NSTimeInterval end) {
-    return [NSString stringWithFormat:@"partial-%.0f-%.0f", start, end];
-}
-
-// requestTimestamps 按写入顺序递增，取区间计数用二分即可：逐条比较要在每个窗口上把
-// 所有会话的时间戳全走一遍，窗口一多就成了主线程上的固定开销。
-static NSUInteger TimestampLowerBound(NSArray<NSNumber *> *timestamps, NSTimeInterval value) {
-    NSUInteger low = 0;
-    NSUInteger high = timestamps.count;
-    while (low < high) {
-        NSUInteger middle = low + (high - low) / 2;
-        if (timestamps[middle].doubleValue < value) low = middle + 1;
-        else high = middle;
+NSArray<NSDictionary *> *CodexTokenSummaries(NSArray<NSURL *> *urls, NSMutableDictionary *cache,
+    BOOL *incomplete) {
+    NSMutableArray *summaries = [NSMutableArray arrayWithCapacity:urls.count];
+    *incomplete = NO;
+    for (NSURL *url in urls) @autoreleasepool {
+        BOOL failed = YES;
+        NSDictionary *summary = ReadSessionSummary(url, cache, NO, &failed);
+        if (failed) *incomplete = YES;
+        if (summary) [summaries addObject:summary];
     }
-    return low;
+    return summaries;
 }
 
+// 只遍历紧凑的增量记录，所有窗口共享同一批摘要。按事件时间过滤，不要求日志时间有序。
 NSDictionary *TokenTotalsInWindow(NSTimeInterval start, NSTimeInterval end,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache) {
+    NSArray<NSDictionary *> *summaries) {
+    if (!summaries.count) return nil;
+    TokenDelta sum = {0};
+    uint64_t requests = 0;
+    for (NSDictionary *summary in summaries) {
+        NSData *timeline = summary[@"timeline"];
+        const uint8_t *bytes = timeline.bytes;
+        NSUInteger length = timeline.length;
+        for (NSUInteger offset = 0; offset < length; offset += sizeof(TokenDelta)) {
+            TokenDelta point;
+            memcpy(&point, bytes + offset, sizeof point);
+            if (point.time < start || point.time >= end) continue;
+            requests++;
+            sum.present |= point.present;
+            for (NSUInteger i = 0; i < sizeof(sum.counts) / sizeof(sum.counts[0]); i++)
+                sum.counts[i] += point.counts[i];
+        }
+    }
     NSMutableDictionary *totals = [NSMutableDictionary dictionary];
-    BOOL hasTokenSchema = NO;
-    unsigned long long requestCount = 0;
-    for (NSURL *url in urls) {
-        NSMutableDictionary *summary = [(NSDictionary *)TokenSessionSummary(url, cache) mutableCopy];
-        if (!summary) continue;
-        hasTokenSchema = YES;
-        NSTimeInterval sessionStart = [summary[@"start"] doubleValue];
-        NSTimeInterval sessionEnd = [summary[@"end"] doubleValue];
-        if (sessionEnd < start || sessionStart >= end) continue;
-        NSArray<NSNumber *> *timestamps = [summary[@"requestTimestamps"] isKindOfClass:NSArray.class]
-            ? summary[@"requestTimestamps"] : @[];
-        requestCount += TimestampLowerBound(timestamps, end) -
-            TimestampLowerBound(timestamps, start);
-        if (sessionStart >= start) {
-            AddTokenCounts(totals, summary[@"total"]);
-            continue;
-        }
-        NSString *partialKey = PartialTokenKey(start, end);
-        NSDictionary *partial = summary[partialKey];
-        if (!partial) {
-            partial = PartialTokenTotals(url, start, end) ?: @{};
-            summary[partialKey] = partial;
-            cache[url.path] = summary;
-        }
-        AddTokenCounts(totals, partial);
+    const NSArray<NSString *> *keys = TokenKeys();
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        if (!requests || (sum.present & (1ULL << i))) totals[keys[i]] = @(sum.counts[i]);
     }
-    if (!hasTokenSchema) return nil;
-    // 有会话但没有一条落在窗口内时，真实用量就是 0，不能退化成"无数据"的 `--`。
-    if (totals.count == 0) {
-        for (NSString *key in TokenKeys()) totals[key] = @0;
-    }
-    totals[@"request_count"] = @(requestCount);
+    totals[@"request_count"] = @(requests);
     return totals;
 }
 
 NSDictionary *TokenTotalsForQuota(NSDictionary *quota, double fallbackMinutes,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache) {
+    NSArray<NSDictionary *> *summaries) {
     NSTimeInterval start = 0;
     NSTimeInterval end = 0;
     if (!TokenWindowOrFallback(quota, fallbackMinutes, &start, &end)) return nil;
-    return TokenTotalsInWindow(start, end, urls, cache);
+    return TokenTotalsInWindow(start, end, summaries);
 }
 
 // 日曲线直接汇总各会话解析时就分好的日桶：一天一次窗口聚合会让跨天会话被整篇重读，
 // 而日桶只是遍历一遍缓存里的小字典。
 NSArray<NSDictionary *> *CodexDailyTokenSeries(NSTimeInterval start, NSTimeInterval end,
-    NSArray<NSURL *> *urls, NSMutableDictionary *cache, BOOL *outHasTokenSchema) {
+    NSArray<NSDictionary *> *summaries, BOOL *outHasTokenSchema) {
     NSCalendar *calendar = NSCalendar.currentCalendar;
     NSMutableArray<NSNumber *> *dayStarts = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSMutableDictionary *> *buckets = [NSMutableDictionary dictionary];
@@ -496,8 +545,7 @@ NSArray<NSDictionary *> *CodexDailyTokenSeries(NSTimeInterval start, NSTimeInter
         if (!next) break;
         cursor = next;
     }
-    for (NSURL *url in urls) {
-        NSDictionary *summary = TokenSessionSummary(url, cache);
+    for (NSDictionary *summary in summaries) {
         NSDictionary *days = [summary[@"days"] isKindOfClass:NSDictionary.class]
             ? summary[@"days"] : nil;
         if (days && outHasTokenSchema) *outHasTokenSchema = YES;
@@ -539,26 +587,12 @@ NSDictionary *SummedDailyTokenSeriesInRange(NSArray<NSDictionary *> *series,
     return SummedDailyTokenSeries(slice);
 }
 
-// 会话滚出 7 天窗口、额度窗口滚动之后，缓存里对应的条目和 partial-* 分片再也不会被读到。
-// 常驻进程不清理就是只增不减。
-void PruneTokenCache(NSMutableDictionary *cache, NSArray<NSURL *> *urls,
-    NSSet<NSString *> *liveWindowKeys) {
+// 已离开统计范围的会话不再保留。
+void PruneTokenCache(NSMutableDictionary *cache, NSArray<NSURL *> *urls) {
     NSMutableSet<NSString *> *livePaths = [NSMutableSet setWithCapacity:urls.count];
     for (NSURL *url in urls) [livePaths addObject:url.path];
-    for (NSString *path in cache.allKeys) {
-        if (![livePaths containsObject:path]) {
-            [cache removeObjectForKey:path];
-            continue;
-        }
-        NSDictionary *summary = cache[path];
-        NSMutableDictionary *trimmed = nil;
-        for (NSString *key in summary.allKeys) {
-            if (![key hasPrefix:@"partial-"] || [liveWindowKeys containsObject:key]) continue;
-            if (!trimmed) trimmed = [summary mutableCopy];
-            [trimmed removeObjectForKey:key];
-        }
-        if (trimmed) cache[path] = trimmed;
-    }
+    for (NSString *path in cache.allKeys)
+        if (![livePaths containsObject:path]) [cache removeObjectForKey:path];
 }
 
 // 摘要缓存落盘/读回。二进制 plist：内容全是 NSNumber / NSString / NSData / 容器，
@@ -607,7 +641,7 @@ NSMutableDictionary *LoadMonthlyUsageArchive(NSString *path) {
 //
 // 可靠的做法只有一条：落盘缓存一读回来就把 records 换成本进程创建的可变副本，
 // 之后 ClaudeRecordsForFile 的原地追加才成立。只替换 records，其余字段原样保留——
-// Codex 侧的条目形状不同（start/total/segments/days…），整条重建会把它们抹掉。
+// Codex 侧的条目形状不同（start/total/timeline/days…），整条重建会把它们抹掉。
 void MakeCachedRecordsMutable(NSMutableDictionary *cache) {
     for (NSString *path in cache.allKeys) {
         NSDictionary *entry = cache[path];

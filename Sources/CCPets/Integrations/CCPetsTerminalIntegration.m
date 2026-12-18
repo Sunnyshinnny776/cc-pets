@@ -1,4 +1,5 @@
 #import "CCPetsTerminalIntegration.h"
+#import "CCPetsRexIntegration.h"
 #import <CoreServices/CoreServices.h>
 
 static NSString *const GhosttyBundleID = @"com.mitchellh.ghostty";
@@ -26,6 +27,7 @@ NSArray<NSDictionary *> *CCPetsTerminalIntegrationSnapshot(void) {
         @[@"com.apple.Terminal", @"apple"],
         @[@"com.googlecode.iterm2", @"apple"],
         @[GhosttyBundleID, @"ghostty"],
+        @[CCPetsRexBundleIdentifier, @"rex"],
     ];
     NSMutableArray *rows = [NSMutableArray array];
     for (NSArray<NSString *> *terminal in terminals) {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "CC Pets Studio"
+  short_description: "创建原创桌宠，升级已有宠物，补充独立动作，修复并预览素材"
+  default_prompt: "用 $cc-pets-studio 帮我制作桌宠。先确认我要创建、升级、补动作还是修复，预览后再安装。"

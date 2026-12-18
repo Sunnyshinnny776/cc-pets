@@ -7,6 +7,7 @@
 #import "CCPetsGlassView.h"
 
 @class CCPetsStatusItemController;
+@class CCPetsBridgeMonitor, CCPetsClientMonitor;
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property NSPanel *panel;
@@ -51,10 +52,13 @@
 @property NSArray<NSDictionary *> *bridgeDeliveryCache;
 @property NSDate *bridgeSentStamp;
 @property NSDictionary<NSString *, NSNumber *> *bridgePendingCounts;
+@property CCPetsBridgeMonitor *bridgeMonitor;
+@property NSTimeInterval bridgeReconcileAt;
 // 菜单开关触发的 cc-pets bridge 命令正在执行时为 YES，期间忽略新的切换，避免并发改配置。
 @property BOOL bridgeCommandRunning;
 @property NSTask *managedSlackTask;
 @property NSArray *slackConfigRevision;
+@property NSDictionary *slackConfiguration;
 @property BOOL slackAutoStart;
 @property NSTimeInterval slackRetryAt;
 // 手动 Agent Home 适配任务与其非阻塞进度窗口。
@@ -87,6 +91,11 @@
 @property NSSet<NSString *> *liveUnscopedClientProviders;
 // 包装脚本仍存活的精确 Agent 会话，键为 provider + TTY。
 @property NSSet<NSString *> *liveAgentSessionKeys;
+@property NSDictionary<NSString *, NSDictionary *> *clientRegistrations;
+@property CCPetsClientMonitor *clientMonitor;
+@property NSHashTable<NSDictionary *> *lifecycleLiveRecords;
+@property NSArray *detectedProfileRevision;
+@property NSTimeInterval nextProviderDiscovery;
 // 曾由包装器管理的会话身份（包含 session ID），不把复用同一 tty 的新会话认成旧会话。
 @property NSMutableSet<NSString *> *managedAgentSessionKeys;
 // 每个 provider 最近一次事件的时间。不经包装脚本启动的客户端没有 pid 文件，

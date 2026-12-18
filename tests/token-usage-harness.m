@@ -1,5 +1,10 @@
 #import <Foundation/Foundation.h>
-#import "CCPetsUsage.h"
+#import "CCPetsUsage+Internal.h"
+#import <assert.h>
+#import <libproc.h>
+#import <sys/resource.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import "CCPetsPaths.h"
 
 static NSString *Timestamp(NSTimeInterval value) {
@@ -69,9 +74,366 @@ static NSData *UsageLimitErrorEvent(NSTimeInterval timestamp) {
                 @"codex_error_info": @"usage_limit_exceeded"}}});
 }
 
+static void AppendBytes(NSString *path, NSData *data) {
+    NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
+    assert(writer);
+    [writer seekToEndOfFile];
+    [writer writeData:data];
+    [writer closeFile];
+}
+
+static uint64_t PeakFootprint(void) {
+    struct rusage_info_v4 info = {0};
+    assert(proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&info) == 0);
+    return info.ri_lifetime_max_phys_footprint;
+}
+
+static void CheckClaudeStreaming(NSString *home) {
+    NSString *dir = [home stringByAppendingPathComponent:@"claude-stream-test"];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
+        attributes:nil error:NULL]);
+    NSString *path = [dir stringByAppendingPathComponent:@"large.jsonl"];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    NSString *plist = [dir stringByAppendingPathComponent:@"records.plist"];
+    NSData *(^event)(NSString *, NSUInteger, NSUInteger) = ^NSData *(NSString *identifier,
+        NSUInteger input, NSUInteger padding) {
+        return EventLine(@{@"type": @"assistant", @"timestamp": @"2026-01-01T00:00:00Z",
+            @"requestId": identifier, @"message": @{@"id": identifier, @"model": @"claude-test",
+                @"usage": @{@"input_tokens": @(input)}},
+            @"text": [@"" stringByPaddingToLength:padding withString:@"a" startingAtIndex:0]});
+    };
+    // 写入 64 MiB 的非用量行，避免测试自身先把整份日志放进内存。
+    assert(UsageChunkSize == 256 * 1024);
+    NSMutableData *block = [NSMutableData dataWithLength:UsageChunkSize];
+    memset(block.mutableBytes, ' ', block.length);
+    memcpy(block.mutableBytes, "{}", 2);
+    ((char *)block.mutableBytes)[block.length - 1] = '\n';
+    assert([block writeToFile:path atomically:YES]);
+    NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
+    assert(writer);
+    [writer seekToEndOfFile];
+    for (int i = 1; i < 256; i++) [writer writeData:block];
+    NSData *first = event(@"first", 17, UsageChunkSize * 2 + 1);
+    NSData *last = event(@"last", 23, UsageChunkSize + 5);
+    [writer writeData:first];
+    unsigned long long boundary = writer.offsetInFile;
+    [writer writeData:[last subdataWithRange:NSMakeRange(0, last.length - 2)]];
+    [writer closeFile];
+
+    NSMutableDictionary *cache = [NSMutableDictionary dictionary];
+    BOOL incomplete = NO;
+    uint64_t before = PeakFootprint();
+    NSData *records = ClaudeRecordsForFile(url, cache, &incomplete);
+    uint64_t growth = PeakFootprint() - before;
+    printf("Claude 64 MiB transcript peak footprint growth %.2f MiB\n", growth / 1048576.);
+    assert(growth < 32 * 1024 * 1024);
+    assert(!incomplete && records.length == sizeof(ClaudeTokenRecord));
+    assert([cache[path][@"offset"] unsignedLongLongValue] == boundary);
+    assert(((const ClaudeTokenRecord *)records.bytes)->input == 17);
+    SaveTokenSummaryCache(cache, plist);
+    cache = LoadTokenSummaryCache(plist);
+    MakeCachedRecordsMutable(cache);
+    AppendBytes(path, [last subdataWithRange:NSMakeRange(last.length - 2, 1)]);
+    assert(ClaudeRecordsForFile(url, cache, &incomplete).length == sizeof(ClaudeTokenRecord));
+    assert([cache[path][@"offset"] unsignedLongLongValue] == boundary);
+    AppendBytes(path, [@"\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    if (geteuid() != 0) {
+        assert(chmod(path.fileSystemRepresentation, 0000) == 0);
+        assert(ClaudeRecordsForFile(url, cache, &incomplete).length == sizeof(ClaudeTokenRecord));
+        assert(incomplete && [cache[path][@"offset"] unsignedLongLongValue] == boundary);
+        assert(chmod(path.fileSystemRepresentation, 0600) == 0);
+        incomplete = NO;
+    }
+    records = ClaudeRecordsForFile(url, cache, &incomplete);
+    assert(!incomplete && records.length == 2 * sizeof(ClaudeTokenRecord));
+    assert(((const ClaudeTokenRecord *)records.bytes)[1].input == 23);
+    assert([cache[path][@"offset"] unsignedLongLongValue] == boundary + last.length);
+    assert(ClaudeRecordsForFile(url, cache, &incomplete).length == records.length);
+    assert([ClaudeModelNames(cache) isEqual:@[@"claude-test"]]);
+
+    // 同名文件被替换、截断后不能从旧位置续读。
+    assert([event(@"new", 31, 0) writeToFile:path atomically:YES]);
+    records = ClaudeRecordsForFile(url, cache, &incomplete);
+    assert(records.length == sizeof(ClaudeTokenRecord) && ((const ClaudeTokenRecord *)records.bytes)->input == 31);
+    assert([event(@"new", 42, 0) writeToFile:path atomically:YES]);
+    records = ClaudeRecordsForFile(url, cache, &incomplete);
+    assert(((const ClaudeTokenRecord *)records.bytes)->input == 42);
+    NSFileHandle *reader = [NSFileHandle fileHandleForReadingFromURL:url error:NULL];
+    unsigned long long consumed = 0;
+    assert(!ReadUsageLines(reader, [cache[path][@"offset"] unsignedLongLongValue] + 1, NO,
+        ^(NSData *line) { assert(line.length); }, &consumed));
+    assert(!consumed);
+    [reader closeFile];
+    assert([[NSData data] writeToFile:path atomically:NO]);
+    assert(!ClaudeRecordsForFile(url, cache, &incomplete).length && !incomplete);
+    assert([cache[path][@"offset"] unsignedLongLongValue] == 0);
+    puts("Claude streaming, partial lines, cache reload, recovery and rotation passed");
+}
+
+// 以累计快照构造一个跨日长会话，窗口期望值直接来自手算的增量，与实现独立。
+static void CheckCodexTimeline(NSString *home) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [home stringByAppendingPathComponent:@"timeline-test"];
+    assert([fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *path = [dir stringByAppendingPathComponent:@"large.jsonl"];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    NSString *cachePath = [dir stringByAppendingPathComponent:@"summary.plist"];
+    NSTimeInterval t = [NSCalendar.currentCalendar startOfDayForDate:NSDate.date].timeIntervalSince1970;
+    NSMutableDictionary *cache = [NSMutableDictionary dictionary];
+    NSData *(^sample)(NSInteger, int) = ^NSData *(NSInteger step, int multiplier) {
+        NSMutableDictionary *total = [NSMutableDictionary dictionary];
+        int factor = 1;
+        for (NSString *key in TokenKeys()) total[key] = @(factor++ * multiplier);
+        return EventLine(@{@"timestamp": Timestamp(t + step), @"type": @"event_msg",
+            @"payload": @{@"type": @"token_count", @"info": @{@"total_token_usage": total}}});
+    };
+    NSData *first = sample(-1, 100);
+    assert([first writeToFile:path atomically:YES]);
+    // 一条大于 2 MiB 的合法 token_count，换行正好在下一块第一个字节。
+    NSMutableData *longLine = [NSMutableData dataWithData:[@"{\"padding\":\"" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSData *suffix = sample(0, 300);
+    NSUInteger prefixLength = longLine.length;
+    [longLine increaseLengthBy:UsageChunkSize * 12 - longLine.length - suffix.length];
+    memset((uint8_t *)longLine.mutableBytes + prefixLength, 'x', longLine.length - prefixLength);
+    [longLine appendData:[@"\"," dataUsingEncoding:NSUTF8StringEncoding]];
+    [longLine appendData:[suffix subdataWithRange:NSMakeRange(1, suffix.length - 1)]];
+    assert(longLine.length == UsageChunkSize * 12 + 1);
+    NSData *fragment = [longLine subdataWithRange:NSMakeRange(0, longLine.length - 12)];
+    AppendBytes(path, fragment);
+    NSDictionary *firstSummary = TokenSessionSummaryTracking(url, cache, YES);
+    assert([firstSummary[@"offset"] unsignedLongLongValue] == first.length);
+    assert([firstSummary[@"total"][@"total_tokens"] intValue] == 600);
+    SaveTokenSummaryCache(cache, cachePath);
+    cache = LoadTokenSummaryCache(cachePath);
+    AppendBytes(path, [longLine subdataWithRange:NSMakeRange(fragment.length, 11)]);
+    NSDictionary *complete = TokenSessionSummaryTracking(url, cache, YES);
+    assert([complete[@"total"][@"total_tokens"] intValue] == 1800);
+    AppendBytes(path, [@"\n\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    AppendBytes(path, sample(1, 300));
+    AppendBytes(path, sample(2, 10));
+    AppendBytes(path, sample(3, 50));
+    AppendBytes(path, sample(4, 50));
+    NSDictionary *summary = TokenSessionSummaryTracking(url, cache, YES);
+    assert([summary[@"offset"] unsignedLongLongValue] == [fm attributesOfItemAtPath:path error:nil].fileSize);
+    assert([firstSummary[@"total"][@"total_tokens"] intValue] == 600);
+    assert([summary isEqual:TokenSessionSummaryTracking(url, [NSMutableDictionary dictionary], YES)]);
+    const int increments[] = {100, 200, 0, 10, 40, 0};
+    for (int lo = 0; lo <= 6; lo++) {
+        for (int hi = lo; hi <= 6; hi++) {
+            int sum = 0, requests = 0;
+            for (int i = lo; i < hi; i++) { sum += increments[i]; requests += increments[i] > 0; }
+            NSDictionary *counts = TokenTotalsInWindow(t - 1 + lo, t - 1 + hi, @[summary]);
+            int factor = 1;
+            for (NSString *key in TokenKeys()) assert([counts[key] intValue] == sum * factor++);
+            assert([counts[@"request_count"] intValue] == requests);
+        }
+    }
+    // 损坏和旧版索引一律从日志重建，不能把错的增量带进下一次续读。
+    NSMutableDictionary *bad = summary.mutableCopy;
+    bad[@"timeline"] = [NSMutableData dataWithLength:[bad[@"timeline"] length]];
+    cache[path] = bad;
+    assert([summary isEqual:TokenSessionSummaryTracking(url, cache, YES)]);
+    SaveTokenSummaryCache(cache, cachePath);
+    cache = LoadTokenSummaryCache(cachePath);
+    assert([summary isEqual:TokenSessionSummaryTracking(url, cache, YES)]);
+    // 追加的记录可以迟到。按写入顺序算差，按事件时间入窗。
+    AppendBytes(path, sample(1, 55));
+    NSDictionary *late = TokenSessionSummaryTracking(url, cache, YES);
+    assert([TokenTotalsInWindow(t+1, t+2, @[late])[@"total_tokens"] intValue] == 30);
+    // 截断后重写、等长替换、同一 inode 上截断后增长。
+    assert([sample(1, 20) writeToFile:path atomically:NO]);
+    assert([TokenSessionSummaryTracking(url, cache, YES)[@"total"][@"total_tokens"] intValue] == 120);
+    assert([sample(1, 30) writeToFile:path atomically:YES]);
+    assert([TokenSessionSummaryTracking(url, cache, YES)[@"total"][@"total_tokens"] intValue] == 180);
+    assert([sample(1, 10) writeToFile:path atomically:NO]);
+    AppendBytes(path, sample(2, 11));
+    assert([TokenSessionSummaryTracking(url, cache, YES)[@"total"][@"total_tokens"] intValue] == 66);
+    assert([fm moveItemAtPath:path toPath:[dir stringByAppendingPathComponent:@"moved"] error:nil]);
+    BOOL incomplete = NO;
+    NSArray *stale = CodexTokenSummaries(@[url], cache, &incomplete);
+    assert(incomplete && [TokenTotalsInWindow(t, t + 3, stale)[@"total_tokens"] intValue] == 66);
+    assert([sample(1, 40) writeToFile:path atomically:YES]);
+    NSArray *recovered = CodexTokenSummaries(@[url], cache, &incomplete);
+    assert(!incomplete && [TokenTotalsInWindow(t, t + 3, recovered)[@"total_tokens"] intValue] == 240);
+
+    // 流式分块和实时跟读共享这一条路径。大行中间没有换行，不能丢掉任何前缀。
+    __block NSUInteger callbacks = 0;
+    NSMutableData *pending = nil;
+    for (NSUInteger pos = 0; pos < longLine.length; pos += UsageChunkSize) {
+        NSData *chunk = [longLine subdataWithRange:NSMakeRange(pos, MIN(UsageChunkSize, longLine.length-pos))];
+        pending = ConsumeUsageChunk(chunk, pending, ^(NSData *line) {
+            callbacks++;
+            assert(line.length == longLine.length-1);
+            assert([TokenRecordFromLine(line)[@"total"][@"total_tokens"] intValue] == 1800);
+        });
+    }
+    assert(callbacks == 1 && !pending.length);
+    puts("Codex 跨块、断点续读、窗口边界、归零、乱序、缓存校验与轮转测试通过");
+}
+
+static NSData *AgyLine(NSInteger step, NSString *model, double at, NSUInteger input) {
+    return EventLine(@{@"source": @"MODEL", @"status": @"DONE", @"step_index": @(step),
+        @"created_at": Timestamp(at), @"model": model, @"input_tokens": @(input),
+        @"cache_read_tokens": @3, @"cache_write_tokens": @4, @"output_tokens": @5, @"thinking_tokens": @9});
+}
+
+static void CheckAntigravityStreaming(NSString *root, BOOL app) {
+    NSString *home = root.stringByResolvingSymlinksInPath;
+    NSString *provider = app ? @"antigravity-app" : @"antigravity";
+    NSString *brain = [home stringByAppendingPathComponent:app ? @"antigravity/brain" : @"antigravity-cli/brain"];
+    NSString *logs = [brain stringByAppendingPathComponent:@"example/.system_generated/logs"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    assert([fm createDirectoryAtPath:logs withIntermediateDirectories:YES attributes:nil error:NULL]);
+    // macOS 的目录枚举会将测试目录 /tmp 解析为 /private/tmp，缓存键与之保持一致。
+    char *resolved = realpath(logs.fileSystemRepresentation, NULL);
+    assert(resolved);
+    NSString *path = [@(resolved) stringByAppendingPathComponent:@"transcript.jsonl"];
+    free(resolved);
+    NSString *cache = TokenSummaryCachePath([provider stringByAppendingString:@"-models"], brain);
+    NSString *archive = TokenSummaryCachePath([provider stringByAppendingString:@"-model-days"], brain);
+    NSDate *today = [NSCalendar.currentCalendar startOfDayForDate:NSDate.date];
+    double cutoff = MAX(today.timeIntervalSince1970 + 2, floor(NSDate.date.timeIntervalSince1970) - 1800);
+    NSDictionary *quota = @{@"fiveHour": @{@"resets_at": @(cutoff + 5 * 3600)},
+        @"week": @{@"resets_at": @(cutoff - 2 + 7 * 86400)}};
+    NSDictionary *(^read)(void) = ^NSDictionary *{
+        return app ? AntigravityAppTokenUsageForConfigDirectory(home, quota)
+                   : AntigravityTokenUsageForConfigDirectory(home, quota);
+    };
+    NSDictionary *(^entry)(void) = ^NSDictionary *{ return LoadTokenSummaryCache(cache)[path]; };
+    // 第一条在 5 小时窗口外，第二条正好卡在起点。重复 step 只能计一次。
+    assert([AgyLine(1, @"gemini-demo-low", cutoff-1, 10) writeToFile:path atomically:YES]);
+    NSData *second = AgyLine(2, @"gemini-demo-high", cutoff, 20);
+    AppendBytes(path, second);
+    AppendBytes(path, second);
+    AppendBytes(path, AgyLine(3, @"other", cutoff+1, 30));
+    AppendBytes(path, EventLine(@{@"source": @"MODEL", @"status": @"RUNNING", @"step_index": @3}));
+    // 64 MiB 非用量行，追加时只应读取新增部分。
+    NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
+    assert(writer);
+    [writer seekToEndOfFile];
+    NSMutableData *block = [NSMutableData dataWithLength:UsageChunkSize];
+    memset(block.mutableBytes, ' ', block.length);
+    memcpy(block.mutableBytes, "{}", 2);
+    ((char *)block.mutableBytes)[block.length - 1] = '\n';
+    for (int i = 0; i < 256; i++) [writer writeData:block];
+    unsigned long long boundary = writer.offsetInFile;
+    [writer closeFile];
+    uint64_t peak = PeakFootprint();
+    NSDictionary *tokens = read();
+    uint64_t growth = PeakFootprint() - peak;
+    assert(growth < 32 * 1024 * 1024);
+    assert([tokens[@"today"][@"total_tokens"] integerValue] == 96);
+    assert([tokens[@"today"][@"request_count"] integerValue] == 3);
+    assert([tokens[@"fiveHour"][@"total_tokens"] integerValue] == 32);
+    assert([tokens[@"week"][@"total_tokens"] integerValue] == 54);
+    assert([entry()[@"offset"] unsignedLongLongValue] == boundary);
+    assert([entry()[@"records"] length] < 1024);
+    assert([read() isEqual:tokens]);
+    NSDictionary *models = CCPetsModelUsageAtHome(provider, home, today.timeIntervalSince1970,
+        today.timeIntervalSince1970 + 86400)[@"models"];
+    assert([models[@"gemini-demo"][@"requests"] integerValue] == 2);
+    assert([models[@"gemini-demo"][@"reasoning"] integerValue] == 10);
+
+    // 跨块尾行尚未完成时不能推进断点，完整但尚未换行时可展示，补换行不重复。
+    NSMutableData *line = [NSMutableData dataWithLength:UsageChunkSize + 7];
+    memset(line.mutableBytes, ' ', line.length);
+    [line appendData:AgyLine(2, @"other", cutoff+1, 40)];
+    AppendBytes(path, [line subdataWithRange:NSMakeRange(0, line.length-2)]);
+    assert([read() isEqual:tokens] && [entry()[@"offset"] unsignedLongLongValue] == boundary);
+    AppendBytes(path, [line subdataWithRange:NSMakeRange(line.length-2, 1)]);
+    tokens = read();
+    assert([tokens[@"today"][@"total_tokens"] integerValue] == 116);
+    assert([tokens[@"fiveHour"][@"total_tokens"] integerValue] == 0);
+    assert([entry()[@"offset"] unsignedLongLongValue] == boundary);
+    AppendBytes(path, [@"\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    assert([read() isEqual:tokens] && [entry()[@"offset"] unsignedLongLongValue] == boundary + line.length);
+    assert([tokens[@"week"][@"total_tokens"] integerValue] == 22);
+    // 失败文件保留可信值，另一个会话即使 step 相同也应独立增长。
+    NSString *otherDir = [brain stringByAppendingPathComponent:@"second/.system_generated/logs"];
+    assert([fm createDirectoryAtPath:otherDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSString *other = [otherDir stringByAppendingPathComponent:@"transcript.jsonl"];
+    assert([AgyLine(1, @"gemini-demo", cutoff, 1) writeToFile:other atomically:YES]);
+    AppendBytes(path, AgyLine(4, @"gemini-demo", cutoff, 2));
+    if (geteuid() != 0) {
+        NSData *priorArchive = [NSData dataWithContentsOfFile:archive];
+        AppendBytes(other, AgyLine(2, @"other", today.timeIntervalSince1970 - 60, 9));
+        assert(chmod(path.fileSystemRepresentation, 0000) == 0);
+        NSDictionary *partial = read();
+        assert([partial[@"incomplete"] boolValue] && [partial[@"today"][@"total_tokens"] integerValue] == 129);
+        assert([entry()[@"offset"] unsignedLongLongValue] == boundary + line.length);
+        NSData *partialArchive = [NSData dataWithContentsOfFile:archive];
+        assert(priorArchive == partialArchive || [priorArchive isEqual:partialArchive]);
+        assert(chmod(path.fileSystemRepresentation, 0600) == 0);
+    }
+    tokens = read();
+    assert(!tokens[@"incomplete"] && [tokens[@"today"][@"total_tokens"] integerValue] == 143);
+    if (geteuid() != 0) {
+        assert([LoadTokenSummaryCache(archive)[@"days"] count] == 1);
+        assert(chmod(brain.fileSystemRepresentation, 0000) == 0);
+        NSDictionary *partial = read();
+        assert([partial[@"incomplete"] boolValue] && [partial[@"today"] isEqual:tokens[@"today"]]);
+        assert(chmod(brain.fileSystemRepresentation, 0700) == 0);
+        assert([read() isEqual:tokens]);
+    }
+    // 同名文件轮转、原地截断后增长到旧偏移之外，不能复用被覆盖的步骤。
+    assert([AgyLine(5, @"other", cutoff, 4) writeToFile:path atomically:YES]);
+    assert([read()[@"today"][@"total_tokens"] integerValue] == 29);
+    NSMutableData *replacement = [AgyLine(6, @"other", cutoff, 7) mutableCopy];
+    [replacement appendData:AgyLine(7, @"other", cutoff, 8)];
+    assert([replacement writeToFile:path atomically:NO]);
+    tokens = read();
+    assert([tokens[@"today"][@"total_tokens"] integerValue] == 52);
+    NSMutableDictionary *legacy = LoadTokenSummaryCache(cache);
+    legacy[path] = @{@"days": @{}, @"size": @(replacement.length)};
+    SaveTokenSummaryCache(legacy, cache);
+    assert([read() isEqual:tokens] && entry()[@"offset"]);
+    NSMutableDictionary *damaged = LoadTokenSummaryCache(cache);
+    damaged[path][@"records"] = [NSData data];
+    SaveTokenSummaryCache(damaged, cache);
+    assert([read() isEqual:tokens] && [entry()[@"records"] length] > 0);
+    printf("%s 64 MiB streaming, step replacement, windows and recovery passed (+%.2f MiB)\n",
+        provider.UTF8String, growth / 1048576.);
+}
+
+static void CheckUnreadableSession(NSString *home) {
+    // root 不受测试文件的 POSIX 读取权限限制。
+    if (geteuid() == 0) return;
+    NSDateFormatter *date = [NSDateFormatter new];
+    date.dateFormat = @"yyyy/MM/dd";
+    NSString *sessions = [home stringByAppendingPathComponent:@"sessions"];
+    NSString *directory = [sessions stringByAppendingPathComponent:[date stringFromDate:NSDate.date]];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
+        attributes:nil error:NULL]);
+    NSString *active = [directory stringByAppendingPathComponent:@"rollout-active.jsonl"];
+    NSString *other = [directory stringByAppendingPathComponent:@"rollout-other.jsonl"];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    assert([TokenEvent(now-12, 10, 0, 0, NO, now+3000, now+5000, 1) writeToFile:other atomically:YES]);
+    assert([TokenEvent(now-10, 100, 0, 0, YES, now+3000, now+5000, 1) writeToFile:active atomically:YES]);
+    CodexUsageReader *reader = [[CodexUsageReader alloc] initWithCodexHome:home];
+    NSDictionary *tokens = [reader refreshWithFullDiscovery][@"tokenUsage"];
+    assert([tokens[@"recentWeek"][@"total_tokens"] intValue] == 110);
+    AppendBytes(other, TokenEvent(now-7, 10, 0, 0, NO, now+3000, now+5000, 2));
+    assert(chmod(other.fileSystemRepresentation, 0000) == 0);
+    AppendBytes(active, TokenEvent(now-5, 100, 0, 0, YES, now+3000, now+5000, 2));
+    for (int round = 0; round < 4; round++) {
+        tokens = [reader refreshWithFullDiscovery][@"tokenUsage"];
+        assert([tokens[@"incomplete"] boolValue] && [tokens[@"recentWeek"][@"total_tokens"] intValue] == 210);
+    }
+    assert(chmod(other.fileSystemRepresentation, 0600) == 0);
+    tokens = [reader refreshWithFullDiscovery][@"tokenUsage"];
+    assert(!tokens[@"incomplete"] && [tokens[@"recentWeek"][@"total_tokens"] intValue] == 220);
+    puts("Codex unreadable session isolation and recovery passed");
+}
+
 int main(void) {
     @autoreleasepool {
         NSString *home = NSProcessInfo.processInfo.environment[@"CC_PETS_CODEX_HOME"];
+        @autoreleasepool { CheckClaudeStreaming(home); }
+        NSString *agy = [home stringByAppendingPathComponent:@"agy-stream-test"];
+        @autoreleasepool { CheckAntigravityStreaming(agy, NO); }
+        @autoreleasepool { CheckAntigravityStreaming(agy, YES); }
+        CheckCodexTimeline(home);
+        CheckUnreadableSession([home stringByAppendingPathComponent:@"partial-fixture"]);
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
         // 日期目录名参与窗口剪枝，写死日期的话这个测试会在 8 天后自己过期。
         NSDateFormatter *dayFormatter = [NSDateFormatter new];

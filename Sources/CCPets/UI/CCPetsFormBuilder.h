@@ -30,6 +30,8 @@
 // 一行：左边标题（可带一行灰色说明），右边一组控件。
 + (NSView *)rowWithTitle:(NSString *)title controls:(NSArray<NSView *> *)controls;
 + (NSView *)rowWithTitle:(NSString *)title subtitle:(NSString *)subtitle controls:(NSArray<NSView *> *)controls;
++ (NSView *)rowWithTitle:(NSString *)title subtitle:(NSString *)subtitle controls:(NSArray<NSView *> *)controls
+        minimumHeightConstraint:(NSLayoutConstraint **)minimumHeight;
 // 卡片里的分隔线，行与行之间自动加；自己拼卡片时也可以用。
 + (NSView *)separator;
 

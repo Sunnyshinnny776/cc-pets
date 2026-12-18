@@ -1,17 +1,17 @@
 #import "CCPetsSettingsPage.h"
-#import "CCPetsBridge.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsDiagnosticsPage.h"
 #import "CCPetsFormBuilder.h"
 #import "CCPetsGlassView.h"
-#import "CCPetsImageLoader.h"
 #import "CCPetsIDEIntegration.h"
 #import "CCPetsTerminalIntegration.h"
+#import "CCPetsRexIntegration.h"
 #import "CCPetsVSCodeIntegration.h"
 #import "CCPetsL10n.h"
 #import "CCPetsPaths.h"
 #import "CCPetsPetSize.h"
 #import "CCPetsPetCatalog.h"
+#import "CCPetsPetStudio.h"
 #import "CCPetsPhrases.h"
 #import "CCPetsPreferences.h"
 #import "CCPetsProfiles.h"
@@ -49,7 +49,7 @@ static void RevealFolder(NSString *path) {
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path isDirectory:YES]];
 }
 
-// 三个设置页共用：控件绑定、按 defaults 回填、监听设置变更。
+// 设置页共用：控件绑定、按 defaults 回填、监听设置变更。
 @interface CCPetsSettingsPageBase ()
 @property(nonatomic) CCPetsFormBuilder *form;
 @property(nonatomic) NSMutableArray<CCPetsSettingsHandler *> *handlers;
@@ -245,596 +245,6 @@ static void RevealFolder(NSString *path) {
 
 #pragma mark - 多账号
 
-@interface CCPetsAccountsPage ()
-// 上次建页时的账号与集成状态；没变就不重建，免得切页、回到前台时整页闪一下。
-@property(nonatomic, copy) NSArray<NSDictionary *> *entries;
-// 控件回调（弹出菜单、确认框、选文件面板）期间主队列照样会跑，这时重建会释放正在执行的
-// 闭包和弹出菜单所依附的按钮，只记下来，等回调返回后再建。
-@property(nonatomic) NSInteger interactionDepth;
-@property(nonatomic) BOOL needsRebuild;
-@end
-
-@implementation CCPetsAccountsPage
-
-- (NSString *)pageTitle {
-    return L(@"Multi-Account");
-}
-
-- (NSString *)pageSubtitle {
-    return L(@"Add and manage Claude and Codex Homes.");
-}
-
-- (void)loadView {
-    [super loadView];
-    // 集成状态还取决于 CC Bridge 开关和各 Home 的配置文件：诊断修复、命令行改动之后回到 App 时也要重读。
-    for (NSNotificationName name in @[CCPetsProfilesDidChangeNotification, CCPetsDiagnosticsDidChangeNotification,
-        NSApplicationDidBecomeActiveNotification]) {
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(profilesDidChange:)
-            name:name object:nil];
-    }
-}
-
-- (void)viewWillAppear {
-    [super viewWillAppear];
-    [self profilesDidChange:nil];
-}
-
-- (void)profilesDidChange:(NSNotification *)notification {
-    if (notification && !self.view.window) return;
-    if (self.interactionDepth > 0) {
-        self.needsRebuild = YES;
-        return;
-    }
-    if ([self.entries isEqualToArray:[self currentEntries]]) return;
-    [self.handlers removeAllObjects];
-    [self.reloaders removeAllObjects];
-    [self.form removeAllContent];
-    [self buildContent];
-}
-
-- (NSArray<NSDictionary *> *)currentEntries {
-    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-    for (NSDictionary *profile in CCPetsProfiles()) {
-        [entries addObject:@{@"profile": profile, @"state": CCPetsProfileStatus(profile)[@"state"] ?: @""}];
-    }
-    return entries.copy;
-}
-
-- (void)bind:(NSControl *)control to:(void (^)(id sender))block {
-    __weak typeof(self) weakSelf = self;
-    [super bind:control to:^(id sender) {
-        typeof(self) strongSelf = weakSelf;
-        strongSelf.interactionDepth++;
-        block(sender);
-        strongSelf.interactionDepth--;
-        if (strongSelf.interactionDepth > 0 || !strongSelf.needsRebuild) return;
-        strongSelf.needsRebuild = NO;
-        // 下一轮再建：现在还在这个控件的闭包里。
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf profilesDidChange:nil]; });
-    }];
-}
-
-- (NSButton *)manageButtonForProfile:(NSDictionary *)profile {
-    __weak typeof(self) weakSelf = self;
-    NSButton *button = [NSButton buttonWithTitle:L(@"Manage…") target:nil action:nil];
-    button.controlSize = NSControlSizeSmall;
-    button.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    [self bind:button to:^(NSButton *sender) {
-        NSMenu *menu = [NSMenu new];
-        NSMutableArray<NSArray *> *actions = [@[
-            @[L(@"Repair Integration"), NSStringFromSelector(@selector(repairAgentProfile:))],
-            @[L(@"Rename…"), NSStringFromSelector(@selector(renameAgentProfile:))]
-        ] mutableCopy];
-        if (!CCPetsProfileIsOfficialDefault(profile)) {
-            [actions addObject:@[L(@"Relocate Home…"), NSStringFromSelector(@selector(relocateAgentProfile:))]];
-            [actions addObject:@[L(@"Remove Integration…"), NSStringFromSelector(@selector(removeAgentProfile:))]];
-        }
-        for (NSArray *action in actions) {
-            NSMenuItem *item = [menu addItemWithTitle:action[0]
-                action:NSSelectorFromString(action[1]) keyEquivalent:@""];
-            item.target = weakSelf.actions;
-            item.representedObject = profile[@"id"];
-        }
-        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSMaxY(sender.bounds)) inView:sender];
-    }];
-    return button;
-}
-
-- (void)buildContent {
-    __weak typeof(self) weakSelf = self;
-    [self.form setAccessoryViews:@[
-        [self smallButtonWithTitle:L(@"Add Claude Home…") action:^{ [weakSelf.actions addClaudeProfile:nil]; }],
-        [self smallButtonWithTitle:L(@"Add Codex Home…") action:^{ [weakSelf.actions addCodexProfile:nil]; }],
-        [self smallButtonWithTitle:L(@"Add Antigravity Home…") action:^{ [weakSelf.actions addAntigravityProfile:nil]; }]
-    ]];
-    self.entries = [self currentEntries];
-    if (self.entries.count == 0) {
-        [self.form addGroupWithTitle:nil rows:@[
-            [CCPetsFormBuilder rowWithTitle:L(@"No Agent accounts detected")
-                subtitle:L(@"Use the buttons above to add an existing Agent Home.") controls:@[]]
-        ] footer:nil];
-        return;
-    }
-    NSArray<NSString *> *providers = @[CCPetsProfileProviderClaude, CCPetsProfileProviderCodex, CCPetsProfileProviderAntigravity];
-    NSDictionary<NSString *, NSString *> *titles = @{CCPetsProfileProviderClaude: @"Claude", CCPetsProfileProviderCodex: @"Codex",
-        CCPetsProfileProviderAntigravity: @"Antigravity CLI"};
-    for (NSString *provider in providers) {
-        NSMutableArray<NSView *> *rows = [NSMutableArray array];
-        for (NSDictionary *entry in self.entries) {
-            NSDictionary *profile = entry[@"profile"];
-            if (![profile[@"provider"] isEqualToString:provider]) continue;
-            NSString *state = entry[@"state"];
-            NSColor *color = [state isEqualToString:CCPetsProfileStateIntegrated]
-                ? CCPetsSecondaryInkColor() : NSColor.systemOrangeColor;
-            NSTextField *label = CCPetsLabel(CCPetsProfileStateTitle(state), 11, NSFontWeightRegular, color);
-            NSView *row = [CCPetsFormBuilder rowWithTitle:profile[@"displayName"] ?: profile[@"slug"]
-                subtitle:CCPetsTildePath(profile[@"home"])
-                controls:@[label, [self manageButtonForProfile:profile]]];
-            row.toolTip = profile[@"home"];
-            [rows addObject:row];
-        }
-        if (rows.count > 0) [self.form addGroupWithTitle:titles[provider] rows:rows footer:nil];
-    }
-}
-
-@end
-
-#pragma mark - 宠物
-
-@interface CCPetsPetPage ()
-@property(nonatomic) CCPetsPetCatalog *catalog;
-@property(nonatomic) NSSegmentedControl *petTabs;
-@property(nonatomic) NSStackView *pickerRows;
-@property(nonatomic) NSMutableDictionary<NSString *, CCPetsTileView *> *petTiles;
-@property(nonatomic) NSMutableDictionary<NSString *, CCPetsSpriteView *> *petSprites;
-@property(nonatomic) NSMutableDictionary<NSString *, NSImage *> *sheetCache;
-// 自己素材文件夹里的宠物才有：卡片右上角的删除按钮和右键菜单项。当前这只不让删，和桌宠右键菜单一致。
-@property(nonatomic) NSMutableDictionary<NSString *, NSButton *> *petDeleteButtons;
-@property(nonatomic) NSMutableDictionary<NSString *, NSMenuItem *> *petDeleteItems;
-// 列表现在画的是哪几只（按 id 次序）。外面增删了宠物，对不上就重排。
-@property(nonatomic) NSArray<NSString *> *renderedPetIDs;
-// 盯着自己的素材文件夹：桌宠右键菜单删除、`cc-pets pet add/remove`、Finder 里拖进拖出都会改它。
-@property(nonatomic) dispatch_source_t petsWatcher;
-@property(nonatomic) NSTextField *sampleLine;
-@end
-
-// 选择列表一行几只。窗口最窄时（内容区约 520pt）每张卡也有 110pt 以上，名字放得下。
-static const NSUInteger PetPickerColumns = 4;
-
-@implementation CCPetsPetPage
-
-- (NSString *)pageTitle {
-    return L(@"Pet");
-}
-
-- (NSString *)pageSubtitle {
-    return L(@"Pick the pet that lives on your desktop, its size, how chatty it is and how it reacts when poked.");
-}
-
-- (void)loadView {
-    self.petTiles = [NSMutableDictionary dictionary];
-    self.petSprites = [NSMutableDictionary dictionary];
-    self.sheetCache = [NSMutableDictionary dictionary];
-    self.petDeleteButtons = [NSMutableDictionary dictionary];
-    self.petDeleteItems = [NSMutableDictionary dictionary];
-    [super loadView];
-    self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
-    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets")]
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
-    CCPetsApplyAccent(self.petTabs);
-    [self displayForm:self.form];
-    // 切宠物不走 defaults 写入口（选中项记在桌宠自己身上），靠名片通知得知换了。
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(petDidChange:)
-        name:CCPetsPetCardDidChangeNotification object:nil];
-    // 文件夹一开始可能不存在（监视不上），回到窗口时再对一次，兜住这种情况。
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowDidBecomeKey:)
-        name:NSWindowDidBecomeKeyNotification object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(catalogDidInstall:)
-        name:CCPetsCatalogDidInstallNotification object:nil];
-    [self startWatchingPetsDirectory];
-}
-
-- (void)displayForm:(CCPetsFormBuilder *)form {
-    [self.petTabs removeFromSuperview];
-    self.petTabs.selectedSegment = form == self.form ? 0 : 1;
-    [form setAccessoryViews:@[self.petTabs]];
-    for (NSView *previous in self.view.subviews.copy) [previous removeFromSuperview];
-    NSView *content = form.view;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [content.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [content.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [content.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [content.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-    ]];
-}
-
-- (void)changePetTab:(NSSegmentedControl *)tabs {
-    if (tabs.selectedSegment == 1) {
-        [self showDiscovery];
-    } else {
-        [self.catalog pausePreviews];
-        [self reloadPickerIfChanged];
-        [self displayForm:self.form];
-    }
-}
-
-- (void)showDiscovery {
-    if (!self.catalog) {
-        self.catalog = [CCPetsPetCatalog new];
-        __weak typeof(self) weakSelf = self;
-        self.catalog.selectPet = ^(NSString *petID) { [weakSelf.actions switchPetToID:petID]; };
-    }
-    [self refreshCatalogSelection];
-    [self displayForm:self.catalog.form];
-    [self.catalog show];
-}
-
-- (void)catalogDidInstall:(NSNotification *)notification {
-    [self.actions invalidatePetOptionsCache];
-    if (!self.petsWatcher) [self startWatchingPetsDirectory];
-    [self reloadPickerIfChanged];
-    [self refreshCatalogSelection];
-}
-
-- (void)refreshCatalogSelection {
-    if (self.catalog) [self.catalog setInstalledPets:[self.actions petPickerOptions] currentID:[self.actions currentPetID]];
-}
-
-- (void)dealloc {
-    [self stopWatchingPetsDirectory];
-}
-
-- (void)petDidChange:(NSNotification *)notification {
-    // 删掉当前那只时 AppDelegate 会换到下一只并发这条通知，此时列表也少了一只。
-    [self reloadPickerIfChanged];
-    [self updatePetSelection];
-}
-
-- (void)windowDidBecomeKey:(NSNotification *)notification {
-    if (notification.object != self.view.window) return;
-    if (!self.petsWatcher) [self startWatchingPetsDirectory];
-    [self reloadPickerIfChanged];
-}
-
-- (void)startWatchingPetsDirectory {
-    [self stopWatchingPetsDirectory];
-    int descriptor = open(OwnPetsDirectory().fileSystemRepresentation, O_EVTONLY);
-    if (descriptor < 0) return;
-    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)descriptor,
-        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME, dispatch_get_main_queue());
-    __weak typeof(self) weakSelf = self;
-    dispatch_source_set_event_handler(source, ^{
-        typeof(self) page = weakSelf;
-        if (!page) return;
-        // 文件夹本身被删或改名，旧描述符就废了，重新打开。
-        if (dispatch_source_get_data(source) & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
-            [page startWatchingPetsDirectory];
-        }
-        // `pet add` 会连着改好几次（临时目录、改名），合并成一次重排。
-        [NSObject cancelPreviousPerformRequestsWithTarget:page selector:@selector(reloadPickerIfChanged) object:nil];
-        [page performSelector:@selector(reloadPickerIfChanged) withObject:nil afterDelay:0.3];
-    });
-    dispatch_source_set_cancel_handler(source, ^{ close(descriptor); });
-    self.petsWatcher = source;
-    dispatch_resume(source);
-}
-
-- (void)stopWatchingPetsDirectory {
-    if (!self.petsWatcher) return;
-    dispatch_source_cancel(self.petsWatcher);
-    self.petsWatcher = nil;
-}
-
-- (void)reloadPickerIfChanged {
-    NSMutableArray<NSString *> *ids = [NSMutableArray array];
-    for (NSDictionary *option in [self.actions petPickerOptions] ?: @[]) [ids addObject:option[@"id"]];
-    if (self.renderedPetIDs && [ids isEqualToArray:self.renderedPetIDs]) return;
-    [self rebuildPicker];
-}
-
-- (void)buildContent {
-    __weak typeof(self) weakSelf = self;
-
-    NSStackView *rows = [NSStackView stackViewWithViews:@[]];
-    rows.orientation = NSUserInterfaceLayoutOrientationVertical;
-    rows.alignment = NSLayoutAttributeLeading;
-    rows.spacing = 10;
-    self.pickerRows = rows;
-    [self.form addView:rows];
-    [self rebuildPicker];
-
-    // 大小
-    NSSlider *scale = [self sliderWithMinimum:CCPetsPetMinimumScale maximum:CCPetsPetMaximumScale width:200];
-    NSTextField *scaleLabel = [self sliderValueLabel];
-    [self bind:scale to:^(NSSlider *sender) { [weakSelf.actions updatePetScale:sender.doubleValue]; }];
-    [self.reloaders addObject:^{
-        CGFloat value = CCPetsPetScalePreference();
-        scale.doubleValue = value;
-        scaleLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)lround(value * 100)];
-    }];
-    [self.form addGroupWithTitle:nil rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Pet Size") controls:@[scale, scaleLabel]],
-        [self switchRowWithTitle:L(@"Import Codex Pets") subtitle:L(@"Copy pets from ~/.codex/pets into your own folder")
-            key:ImportCodexPetsKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateImportCodexPets:enabled]; }],
-    ] footer:nil];
-
-    // 碎碎念
-    NSSegmentedControl *frequency = [self segmentedWithOptions:@[
-        @[L(@"Rarely"), @"low"], @[L(@"Normal"), @"normal"], @[L(@"Often"), @"high"], @[L(@"Chatty"), @"chatty"]]
-        selected:^id { return [NSUserDefaults.standardUserDefaults stringForKey:PetSpeechFrequencyKey] ?: @"normal"; }
-        action:^(NSString *value) { [weakSelf.actions updateSpeechFrequency:value]; }];
-    NSPopUpButton *source = [self popUpWithOptions:@[
-        @[L(@"Pet-specific Lines"), PetPhrasesSourcePet], @[L(@"Default Lines"), PetPhrasesSourceDefault]]
-        selected:^id { return PetPhrasesSource(); }
-        action:^(NSString *value) { [weakSelf.actions updatePhrasesSource:value]; }];
-
-    // 先抽一句给用户看，满意再让桌面上的宠物说：换了台词来源能马上听到区别。
-    NSTextField *sample = CCPetsLabel(@"", 12, NSFontWeightRegular, CCPetsSecondaryInkColor());
-    [sample setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-        forOrientation:NSLayoutConstraintOrientationHorizontal];
-    self.sampleLine = sample;
-    NSButton *say = [self smallButtonWithTitle:L(@"Say It") action:^{
-        NSString *text = weakSelf.sampleLine.toolTip;
-        if (text.length == 0) text = [weakSelf.actions sampleSpeechLine];
-        if (text.length > 0) [weakSelf.actions presentSpeechText:text];
-        [weakSelf drawSampleLine];
-    }];
-    NSButton *edit = [self smallButtonWithTitle:L(@"Edit Lines…") action:^{ [weakSelf.actions editPhrasesFile:nil]; }];
-    [self drawSampleLine];
-    [self.reloaders addObject:^{ [weakSelf drawSampleLine]; }];
-
-    [self.form addGroupWithTitle:L(@"Chatter") rows:@[
-        [self switchRowWithTitle:L(@"Let the pet talk on its own") subtitle:nil key:PetSpeechEnabledKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateSpeechEnabled:enabled]; }],
-        [CCPetsFormBuilder rowWithTitle:L(@"Frequency") controls:@[frequency]],
-        [CCPetsFormBuilder rowWithTitle:L(@"Line Source") controls:@[source]],
-        [CCPetsFormBuilder rowWithTitle:L(@"Try a Line") controls:@[sample, say, edit]],
-    ] footer:nil];
-
-    // 戳它的反应是宠物自己的性格，和碎碎念放在一起，不和系统通知混在一页。
-    [self.form addGroupWithTitle:L(@"Click Reactions") rows:@[
-        [self switchRowWithTitle:L(@"React when poked") subtitle:nil key:PetInteractionEnabledKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
-            [actions updatePetInteractionEnabled:enabled];
-        }],
-        [self stepperRowWithTitle:L(@"Hearts After") key:PetInteractionHeartThresholdKey
-            minimum:2 maximum:20 increment:1 fallback:3
-            format:^NSString *(double value) { return ClickCountText((NSInteger)value); }],
-        [self stepperRowWithTitle:L(@"Annoyed After") key:PetInteractionAnnoyedThresholdKey
-            minimum:3 maximum:50 increment:1 fallback:10
-            format:^NSString *(double value) { return ClickCountText((NSInteger)value); }],
-        [self stepperRowWithTitle:L(@"Click Window") key:PetInteractionIntervalKey
-            minimum:0.4 maximum:3.0 increment:0.1 fallback:1.2
-            format:^NSString *(double value) {
-            return [[NSString stringWithFormat:@"%.1f", value] stringByAppendingString:L(@" s")];
-        }],
-    ] footer:nil];
-}
-
-- (void)drawSampleLine {
-    NSString *text = [self.actions sampleSpeechLine];
-    self.sampleLine.toolTip = text;
-    self.sampleLine.stringValue = text.length > 0 ? [NSString stringWithFormat:L(@"“%@”"), text] : @"";
-}
-
-// 宠物卡片：精灵图 + 名字 + 来源。最后一张是「添加宠物」，切到在线目录。
-- (void)rebuildPicker {
-    for (NSView *view in [self.pickerRows.arrangedSubviews copy]) {
-        [self.pickerRows removeArrangedSubview:view];
-        [view removeFromSuperview];
-    }
-    [self.petTiles removeAllObjects];
-    [self.petSprites removeAllObjects];
-    [self.petDeleteButtons removeAllObjects];
-    [self.petDeleteItems removeAllObjects];
-    NSArray<NSDictionary *> *options = [self.actions petPickerOptions] ?: @[];
-    self.renderedPetIDs = [options valueForKey:@"id"];
-    NSMutableArray<NSView *> *tiles = [NSMutableArray array];
-    __weak typeof(self) weakSelf = self;
-    for (NSDictionary *option in options) {
-        NSString *petID = option[@"id"];
-        CCPetsSpriteView *sprite = [[CCPetsSpriteView alloc] initWithFrame:NSZeroRect];
-        CCPetsTileView *tile = [self tileWithTop:sprite title:option[@"name"]
-            subtitle:[option[@"builtin"] boolValue] ? L(@"Built-in") : L(@"Your folder")];
-        tile.onClick = ^{ [weakSelf.actions switchPetToID:petID]; };
-        tile.toolTip = option[@"name"];
-        self.petTiles[petID] = tile;
-        self.petSprites[petID] = sprite;
-        if (![option[@"builtin"] boolValue]) [self attachDeleteControlsToTile:tile option:option];
-        [tiles addObject:tile];
-        [self loadSheetForOption:option intoSprite:sprite];
-    }
-    NSTextField *plus = CCPetsLabel(@"+", 30, NSFontWeightLight, CCPetsTertiaryInkColor());
-    plus.alignment = NSTextAlignmentCenter;
-    CCPetsTileView *add = [self tileWithTop:plus title:L(@"Add a Pet") subtitle:L(@"Community Pets")];
-    add.onClick = ^{ [weakSelf showDiscovery]; };
-    add.toolTip = L(@"Pick and install community pets.");
-    [tiles addObject:add];
-
-    for (NSUInteger start = 0; start < tiles.count; start += PetPickerColumns) {
-        NSMutableArray<NSView *> *rowViews = [NSMutableArray array];
-        for (NSUInteger index = start; index < start + PetPickerColumns; index++) {
-            // 末行不满时用空视图占位，卡片宽度和上面几行对齐。
-            [rowViews addObject:index < tiles.count ? tiles[index] : [NSView new]];
-        }
-        NSStackView *row = [NSStackView stackViewWithViews:rowViews];
-        row.distribution = NSStackViewDistributionFillEqually;
-        row.spacing = 10;
-        row.alignment = NSLayoutAttributeTop;
-        row.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.pickerRows addArrangedSubview:row];
-        [row.widthAnchor constraintEqualToAnchor:self.pickerRows.widthAnchor].active = YES;
-    }
-    [self updatePetSelection];
-}
-
-- (void)attachDeleteControlsToTile:(CCPetsTileView *)tile option:(NSDictionary *)option {
-    NSString *petID = option[@"id"];
-    NSString *name = option[@"name"];
-    __weak typeof(self) weakSelf = self;
-    void (^confirm)(void) = ^{ [weakSelf confirmDeletePetWithID:petID name:name]; };
-
-    NSButton *trash = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"trash"
-        accessibilityDescription:L(@"Delete pet")] target:nil action:nil];
-    trash.bordered = NO;
-    trash.contentTintColor = CCPetsSecondaryInkColor();
-    trash.toolTip = L(@"Delete pet");
-    [self bind:trash to:^(id sender) { confirm(); }];
-    trash.translatesAutoresizingMaskIntoConstraints = NO;
-    [tile addSubview:trash];
-    [NSLayoutConstraint activateConstraints:@[
-        [trash.topAnchor constraintEqualToAnchor:tile.topAnchor constant:6],
-        [trash.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-6],
-        [trash.widthAnchor constraintEqualToConstant:20],
-        [trash.heightAnchor constraintEqualToConstant:20],
-    ]];
-    tile.hoverAccessoryView = trash;
-
-    // 右键菜单：键盘 / 旁白用户摸不到悬停按钮，也给他们一条路。
-    CCPetsSettingsHandler *handler = [CCPetsSettingsHandler new];
-    handler.block = ^(id sender) { confirm(); };
-    [self.handlers addObject:handler];
-    NSMenu *menu = [NSMenu new];
-    menu.autoenablesItems = NO;
-    NSMenuItem *item = [menu addItemWithTitle:L(@"Delete pet") action:@selector(invoke:) keyEquivalent:@""];
-    item.target = handler;
-    tile.menu = menu;
-
-    self.petDeleteButtons[petID] = trash;
-    self.petDeleteItems[petID] = item;
-}
-
-- (void)confirmDeletePetWithID:(NSString *)petID name:(NSString *)name {
-    if ([petID isEqualToString:[self.actions currentPetID]]) return;
-    NSAlert *alert = [NSAlert new];
-    alert.alertStyle = NSAlertStyleWarning;
-    alert.messageText = [NSString stringWithFormat:L(@"Delete “%@”?"), name ?: @""];
-    alert.informativeText = L(@"This can't be undone. Continue?");
-    NSButton *deleteButton = [alert addButtonWithTitle:L(@"Delete")];
-    deleteButton.hasDestructiveAction = YES;
-    [alert addButtonWithTitle:L(@"Cancel")];
-    __weak typeof(self) weakSelf = self;
-    void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
-        if (response != NSAlertFirstButtonReturn) return;
-        // 删除失败时 AppDelegate 自己会弹错误，这里只管成功后重排列表。
-        if ([weakSelf.actions deletePetWithID:petID]) [weakSelf rebuildPicker];
-    };
-    NSWindow *window = self.view.window;
-    if (window) [alert beginSheetModalForWindow:window completionHandler:finish];
-    else finish([alert runModal]);
-}
-
-- (CCPetsTileView *)tileWithTop:(NSView *)top title:(NSString *)title subtitle:(NSString *)subtitle {
-    CCPetsTileView *tile = [CCPetsTileView new];
-    NSTextField *name = CCPetsLabel(title, 12, NSFontWeightSemibold, CCPetsInkColor());
-    NSTextField *detail = CCPetsLabel(subtitle, 11, NSFontWeightRegular, CCPetsTertiaryInkColor());
-    for (NSTextField *label in @[name, detail]) {
-        label.alignment = NSTextAlignmentCenter;
-        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-            forOrientation:NSLayoutConstraintOrientationHorizontal];
-    }
-    for (NSView *view in @[top, name, detail]) {
-        view.translatesAutoresizingMaskIntoConstraints = NO;
-        [tile addSubview:view];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        // 素材格子是 140×150，按同样比例缩小。
-        [top.topAnchor constraintEqualToAnchor:tile.topAnchor constant:12],
-        [top.centerXAnchor constraintEqualToAnchor:tile.centerXAnchor],
-        [top.widthAnchor constraintEqualToConstant:66],
-        [top.heightAnchor constraintEqualToConstant:72],
-        [name.topAnchor constraintEqualToAnchor:top.bottomAnchor constant:6],
-        [name.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:8],
-        [name.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-8],
-        [detail.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:1],
-        [detail.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:8],
-        [detail.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-8],
-        [detail.bottomAnchor constraintEqualToAnchor:tile.bottomAnchor constant:-12],
-    ]];
-    return tile;
-}
-
-// 精灵图解码要几十毫秒一张，Codex 导入的宠物可能有几十只：每张放到下一轮主线程再解，
-// 页面先出来，图一张张补上。解码器会读屏幕倍率，所以留在主线程。
-- (void)loadSheetForOption:(NSDictionary *)option intoSprite:(CCPetsSpriteView *)sprite {
-    NSString *path = option[@"path"];
-    NSInteger rowCount = [option[@"rowCount"] integerValue] ?: 9;
-    NSImage *cached = self.sheetCache[path];
-    if (cached) {
-        [sprite setSheet:cached rowCount:rowCount];
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    __weak CCPetsSpriteView *weakSprite = sprite;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!weakSelf || !weakSprite || path.length == 0) return;
-        NSImage *sheet = LoadPetSpriteImage(path, NSMakeSize(66, 72), rowCount);
-        if (!sheet) return;
-        weakSelf.sheetCache[path] = sheet;
-        [weakSprite setSheet:sheet rowCount:rowCount];
-    });
-}
-
-- (void)updatePetSelection {
-    [self refreshCatalogSelection];
-    NSString *current = [self.actions currentPetID];
-    [self.petTiles enumerateKeysAndObjectsUsingBlock:^(NSString *petID, CCPetsTileView *tile, BOOL *stop) {
-        BOOL selected = [petID isEqualToString:current];
-        tile.selected = selected;
-        // 只让选中的那只动，其余停在第一帧。
-        self.petSprites[petID].playing = selected;
-        NSButton *trash = self.petDeleteButtons[petID];
-        if (trash) {
-            trash.hidden = YES;
-            tile.hoverAccessoryView = selected ? nil : trash;
-            self.petDeleteItems[petID].enabled = !selected;
-        }
-    }];
-}
-
-@end
-
-#pragma mark - 提醒
-
-@implementation CCPetsAlertsPage
-
-- (NSString *)pageTitle {
-    return L(@"Alerts");
-}
-
-- (NSString *)pageSubtitle {
-    return L(@"When to interrupt you: system notifications, the status card and message badges.");
-}
-
-- (void)buildContent {
-    [self.form addGroupWithTitle:L(@"Notifications") rows:@[
-        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:L(@"An Agent is stuck on a permission prompt")
-            key:NotificationApprovalKey],
-        [self notificationRowWithTitle:L(@"Task failed") subtitle:nil key:NotificationFailureKey],
-        [self notificationRowWithTitle:L(@"Task done") subtitle:nil key:NotificationCompletionKey],
-        [self notificationRowWithTitle:L(@"Stalled") subtitle:L(@"The same step has been running too long")
-            key:NotificationStallKey],
-    ] footer:nil];
-
-    // CC Bridge 这里只放只影响桌宠的两项；启用和免审批会改 Claude Code / Codex 的配置，仍在右键菜单里。
-    [self.form addGroupWithTitle:L(@"Desktop Status Card") rows:@[
-        [self switchRowWithTitle:L(@"Show Status Card") subtitle:L(@"The card next to the pet while an Agent is working")
-            key:StatusBubbleExpandedKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateStatusBubbleExpanded:enabled]; }],
-        [self switchRowWithTitle:L(@"CC Bridge unread badge") subtitle:nil key:BridgeBadgeEnabledKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateBridgeBadgeEnabled:enabled]; }],
-        [self notificationRowWithTitle:L(@"CC Bridge message notifications")
-            subtitle:L(@"Only who sent it to whom, never the message") key:BridgeNotificationKey],
-    ] footer:L(@"Enabling CC Bridge, auto-approve and other options that change Claude Code / Codex settings stay in the pet's right-click menu.")];
-}
-
-@end
-
-#pragma mark - 通用
-
 static NSPasteboardType const QuotaCardDragType = @"com.universewang.cc-pets.quota-card";
 static const CGFloat QuotaCardGripWidth = 16;
 static const CGFloat QuotaCardGripHitWidth = 20;
@@ -980,9 +390,679 @@ static const CGFloat QuotaCardGripHitWidth = 20;
 
 @end
 
+@interface CCPetsAccountsPage ()
+// 上次建页时的账号与集成状态；没变就不重建，免得切页、回到前台时整页闪一下。
+@property(nonatomic, copy) NSArray<NSDictionary *> *entries;
+// 控件回调（弹出菜单、确认框、选文件面板）期间主队列照样会跑，这时重建会释放正在执行的
+// 闭包和弹出菜单所依附的按钮，只记下来，等回调返回后再建。
+@property(nonatomic) NSInteger interactionDepth;
+@property(nonatomic) BOOL needsRebuild;
+@end
+
+@implementation CCPetsAccountsPage
+
+- (NSString *)pageTitle {
+    return L(@"Multi-Account");
+}
+
+- (NSString *)pageSubtitle {
+    return L(@"Add and manage Agent Homes.");
+}
+
+- (void)loadView {
+    [super loadView];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
+        name:CCPetsWorkbenchQuotasDidChangeNotification object:nil];
+    // 集成状态还取决于 CC Bridge 开关和各 Home 的配置文件：诊断修复、命令行改动之后回到 App 时也要重读。
+    for (NSNotificationName name in @[CCPetsProfilesDidChangeNotification, CCPetsDiagnosticsDidChangeNotification,
+        NSApplicationDidBecomeActiveNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(profilesDidChange:)
+            name:name object:nil];
+    }
+}
+
+- (void)viewWillAppear {
+    [super viewWillAppear];
+    [self profilesDidChange:nil];
+}
+
+- (void)profilesDidChange:(NSNotification *)notification {
+    if (notification && !self.view.window) return;
+    if (self.interactionDepth > 0) {
+        self.needsRebuild = YES;
+        return;
+    }
+    if ([self.entries isEqualToArray:[self currentEntries]]) {
+        [self reloadValues];
+        return;
+    }
+    [self.handlers removeAllObjects];
+    [self.reloaders removeAllObjects];
+    [self.form removeAllContent];
+    [self buildContent];
+    [self reloadValues];
+}
+
+- (NSArray<NSDictionary *> *)currentEntries {
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    for (NSDictionary *profile in CCPetsProfiles()) {
+        [entries addObject:@{@"profile": profile, @"state": CCPetsProfileStatus(profile)[@"state"] ?: @""}];
+    }
+    return entries.copy;
+}
+
+- (void)bind:(NSControl *)control to:(void (^)(id sender))block {
+    __weak typeof(self) weakSelf = self;
+    [super bind:control to:^(id sender) {
+        typeof(self) strongSelf = weakSelf;
+        strongSelf.interactionDepth++;
+        block(sender);
+        strongSelf.interactionDepth--;
+        if (strongSelf.interactionDepth > 0 || !strongSelf.needsRebuild) return;
+        strongSelf.needsRebuild = NO;
+        // 下一轮再建：现在还在这个控件的闭包里。
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf profilesDidChange:nil]; });
+    }];
+}
+
+- (NSButton *)manageButtonForProfile:(NSDictionary *)profile {
+    __weak typeof(self) weakSelf = self;
+    NSButton *button = [NSButton buttonWithTitle:L(@"Manage…") target:nil action:nil];
+    button.controlSize = NSControlSizeSmall;
+    button.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    [self bind:button to:^(NSButton *sender) {
+        NSMenu *menu = [NSMenu new];
+        NSMutableArray<NSArray *> *actions = [@[
+            @[L(@"Repair Integration"), NSStringFromSelector(@selector(repairAgentProfile:))],
+            @[L(@"Rename…"), NSStringFromSelector(@selector(renameAgentProfile:))]
+        ] mutableCopy];
+        if (!CCPetsProfileIsOfficialDefault(profile)) {
+            [actions addObject:@[L(@"Relocate Home…"), NSStringFromSelector(@selector(relocateAgentProfile:))]];
+            [actions addObject:@[L(@"Remove Integration…"), NSStringFromSelector(@selector(removeAgentProfile:))]];
+        }
+        for (NSArray *action in actions) {
+            NSMenuItem *item = [menu addItemWithTitle:action[0]
+                action:NSSelectorFromString(action[1]) keyEquivalent:@""];
+            item.target = weakSelf.actions;
+            item.representedObject = profile[@"id"];
+        }
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSMaxY(sender.bounds)) inView:sender];
+    }];
+    return button;
+}
+
+- (NSView *)quotaCardOrderRow {
+    __weak typeof(self) weakSelf = self;
+    CCPetsQuotaOrderTable *table = [[CCPetsQuotaOrderTable alloc] initWithFrame:NSMakeRect(0, 0, 150, 26)];
+    table.autoresizingMask = NSViewWidthSizable;
+    table.orderChanged = ^(NSArray<NSString *> *order) { [weakSelf.actions updateQuotaCardOrder:order]; };
+
+    NSScrollView *list = [NSScrollView new];
+    list.drawsBackground = NO;
+    list.hasVerticalScroller = NO;
+    list.documentView = table;
+    [list.widthAnchor constraintEqualToConstant:150].active = YES;
+    NSLayoutConstraint *height = [list.heightAnchor constraintEqualToConstant:table.rowHeight];
+    height.active = YES;
+
+    [self.reloaders addObject:^{
+        table.providerKeys = [weakSelf.actions quotaCardOrderForSettings] ?: @[];
+        height.constant = MAX(1, table.providerKeys.count) * table.rowHeight;
+        [table setFrameSize:NSMakeSize(table.frame.size.width, height.constant)];
+    }];
+    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order") controls:@[list]];
+}
+
+// 仅在用量模式不可切换时显示 API 认证说明。
+- (NSTextField *)subtitleLabelInRow:(NSView *)row {
+    NSStackView *stack = (NSStackView *)row;
+    NSStackView *titles = (NSStackView *)stack.arrangedSubviews.firstObject;
+    if (![titles isKindOfClass:NSStackView.class]) return nil;
+    return (NSTextField *)titles.arrangedSubviews.lastObject;
+}
+
+- (void)addHoverPanelForProfiles:(NSArray<NSDictionary *> *)profiles {
+    __weak typeof(self) weakSelf = self;
+    // 悬停面板：每家一个胶囊，点一下在订阅额度和 Token 用量之间切换，和右键菜单同一个样子。
+    [self.form addGroupTitle:L(@"Hover Panel") note:L(@"Click a pill to switch")];
+    NSMutableArray<NSView *> *panelRows = [NSMutableArray array];
+    for (NSDictionary *profile in profiles) {
+        NSString *provider = CCPetsProviderForProfileProvider(profile[@"provider"]).name ?: profile[@"provider"];
+        NSString *name = profile[@"displayName"] ?: provider;
+        if ([profile[@"provider"] isEqual:CCPetsProfileProviderAntigravity]) {
+            name = CCPetsProfileIsOfficialDefault(profile) && ![profile[@"customName"] boolValue]
+                ? @"Antigravity CLI" : [NSString stringWithFormat:@"Antigravity CLI · %@", name];
+        }
+        CCPetsPillButton *pill = [CCPetsPillButton new];
+        [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
+        NSLayoutConstraint *minimumHeight = nil;
+        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:L(@"API authentication: usage display is fixed to API.")
+            controls:@[pill] minimumHeightConstraint:&minimumHeight];
+        NSTextField *detail = [self subtitleLabelInRow:row];
+        [self bind:pill to:^(id sender) {
+            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
+            if (!current || !CCPetsProfileCanSwitchUsageMode(current)) return;
+            BOOL api = CCPetsProfileShowsAPIUsage(current);
+            if (current[@"id"]) [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forProfileID:current[@"id"]];
+            else [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forKey:CCPetsUsageModePreferenceKey(current)];
+        }];
+        [self.reloaders addObject:^{
+            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
+            BOOL api = current && CCPetsProfileShowsAPIUsage(current);
+            pill.enabled = current && CCPetsProfileCanSwitchUsageMode(current);
+            pill.toolTip = pill.enabled ? nil : L(@"API authentication: usage display is fixed to API.");
+            pill.title = api ? L(@"API") : L(@"Plan");
+            // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
+            pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
+            detail.hidden = pill.enabled;
+            minimumHeight.constant = pill.enabled ? 40 : 48;
+        }];
+        [panelRows addObject:row];
+    }
+    [panelRows addObject:[self quotaCardOrderRow]];
+    [self.form addGroupWithTitle:nil rows:panelRows footer:nil];
+}
+
+- (void)buildContent {
+    __weak typeof(self) weakSelf = self;
+    [self.form setAccessoryViews:@[
+        [self smallButtonWithTitle:L(@"Add Claude Home…") action:^{ [weakSelf.actions addClaudeProfile:nil]; }],
+        [self smallButtonWithTitle:L(@"Add Codex Home…") action:^{ [weakSelf.actions addCodexProfile:nil]; }],
+        [self smallButtonWithTitle:L(@"Add Antigravity Home…") action:^{ [weakSelf.actions addAntigravityProfile:nil]; }]
+    ]];
+    self.entries = [self currentEntries];
+    if (self.entries.count == 0) {
+        [self.form addGroupWithTitle:nil rows:@[
+            [CCPetsFormBuilder rowWithTitle:L(@"No Agent accounts detected")
+                subtitle:L(@"Use the buttons above to add an existing Agent Home.") controls:@[]]
+        ] footer:nil];
+    }
+    NSMutableArray<NSDictionary *> *usageProfiles = [NSMutableArray array];
+    NSArray<NSString *> *providers = @[CCPetsProfileProviderClaude, CCPetsProfileProviderCodex, CCPetsProfileProviderAntigravity];
+    NSDictionary<NSString *, NSString *> *titles = @{CCPetsProfileProviderClaude: @"Claude", CCPetsProfileProviderCodex: @"Codex",
+        CCPetsProfileProviderAntigravity: @"Antigravity CLI"};
+    for (NSString *provider in providers) {
+        NSMutableArray<NSView *> *rows = [NSMutableArray array];
+        for (NSDictionary *entry in self.entries) {
+            NSDictionary *profile = entry[@"profile"];
+            if (![profile[@"provider"] isEqualToString:provider]) continue;
+            [usageProfiles addObject:profile];
+            NSString *state = entry[@"state"];
+            NSColor *color = [state isEqualToString:CCPetsProfileStateIntegrated]
+                ? CCPetsSecondaryInkColor() : NSColor.systemOrangeColor;
+            NSTextField *label = CCPetsLabel(CCPetsProfileStateTitle(state), 11, NSFontWeightRegular, color);
+            NSView *row = [CCPetsFormBuilder rowWithTitle:profile[@"displayName"] ?: profile[@"slug"]
+                subtitle:CCPetsTildePath(profile[@"home"])
+                controls:@[label, [self manageButtonForProfile:profile]]];
+            row.toolTip = profile[@"home"];
+            [rows addObject:row];
+        }
+        if (rows.count > 0) {
+            [self.form addGroupWithTitle:titles[provider] rows:rows footer:nil];
+        } else if (![provider isEqualToString:CCPetsProfileProviderAntigravity]) {
+            [usageProfiles addObject:@{@"provider": provider}];
+        }
+    }
+    [self addHoverPanelForProfiles:usageProfiles];
+}
+
+@end
+
+#pragma mark - 宠物
+
+@interface CCPetsPetPage ()
+@property(nonatomic) CCPetsPetCatalog *catalog;
+@property(nonatomic) CCPetsPetStudio *studio;
+@property(nonatomic) NSSegmentedControl *petTabs;
+@property(nonatomic) NSStackView *pickerRows;
+@property(nonatomic) NSMutableDictionary<NSString *, CCPetsTileView *> *petTiles;
+@property(nonatomic) NSMutableDictionary<NSString *, CCPetsSpriteView *> *petSprites;
+@property(nonatomic) NSOperationQueue *previewQueue;
+// 自己素材文件夹里的宠物才有：卡片右上角的删除按钮和右键菜单项。当前这只不让删，和桌宠右键菜单一致。
+@property(nonatomic) NSMutableDictionary<NSString *, NSButton *> *petDeleteButtons;
+@property(nonatomic) NSMutableDictionary<NSString *, NSMenuItem *> *petDeleteItems;
+// 列表现在画的是哪几只（按 id 次序）。外面增删了宠物，对不上就重排。
+@property(nonatomic) NSArray<NSString *> *renderedPetIDs;
+// 盯着自己的素材文件夹：桌宠右键菜单删除、`cc-pets pet add/remove`、Finder 里拖进拖出都会改它。
+@property(nonatomic) dispatch_source_t petsWatcher;
+@property(nonatomic) NSTextField *sampleLine;
+@end
+
+// 选择列表一行几只。窗口最窄时（内容区约 520pt）每张卡也有 110pt 以上，名字放得下。
+static const NSUInteger PetPickerColumns = 4;
+
+@implementation CCPetsPetPage
+
+- (NSString *)pageTitle {
+    return L(@"Pet");
+}
+
+- (void)loadView {
+    self.petTiles = [NSMutableDictionary dictionary];
+    self.petSprites = [NSMutableDictionary dictionary];
+    self.previewQueue = [NSOperationQueue new];
+    self.previewQueue.maxConcurrentOperationCount = 1;
+    self.previewQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+    self.petDeleteButtons = [NSMutableDictionary dictionary];
+    self.petDeleteItems = [NSMutableDictionary dictionary];
+    [super loadView];
+    self.form.subtitleLabel.hidden = YES;
+    self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
+    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets"), L(@"AI Studio")]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
+    CCPetsApplyAccent(self.petTabs);
+    [self displayForm:self.form];
+    // 切宠物不走 defaults 写入口（选中项记在桌宠自己身上），靠名片通知得知换了。
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(petDidChange:)
+        name:CCPetsPetCardDidChangeNotification object:nil];
+    // 文件夹一开始可能不存在（监视不上），回到窗口时再对一次，兜住这种情况。
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowDidBecomeKey:)
+        name:NSWindowDidBecomeKeyNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(catalogDidInstall:)
+        name:CCPetsCatalogDidInstallNotification object:nil];
+    [self startWatchingPetsDirectory];
+}
+
+- (void)displayForm:(CCPetsFormBuilder *)form {
+    [self.petTabs removeFromSuperview];
+    self.petTabs.selectedSegment = form == self.form ? 0 : form == self.catalog.form ? 1 : 2;
+    [form setAccessoryViews:@[self.petTabs]];
+    for (NSView *previous in self.view.subviews.copy) [previous removeFromSuperview];
+    NSView *content = form.view;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [content.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [content.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [content.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+}
+
+- (void)changePetTab:(NSSegmentedControl *)tabs {
+    if (tabs.selectedSegment == 1) {
+        [self showDiscovery];
+    } else if (tabs.selectedSegment == 2) {
+        [self.catalog pausePreviews];
+        if (!self.studio) self.studio = [CCPetsPetStudio new];
+        [self displayForm:self.studio.form];
+        [self.studio refresh];
+    } else {
+        [self.catalog pausePreviews];
+        [self reloadPickerIfChanged];
+        [self displayForm:self.form];
+    }
+}
+
+- (void)showDiscovery {
+    if (!self.catalog) {
+        self.catalog = [CCPetsPetCatalog new];
+        __weak typeof(self) weakSelf = self;
+        self.catalog.selectPet = ^(NSString *petID) { [weakSelf.actions switchPetToID:petID]; };
+    }
+    [self refreshCatalogSelection];
+    [self displayForm:self.catalog.form];
+    [self.catalog show];
+}
+
+- (void)catalogDidInstall:(NSNotification *)notification {
+    [self.actions invalidatePetOptionsCache];
+    if (!self.petsWatcher) [self startWatchingPetsDirectory];
+    [self reloadPickerIfChanged];
+    [self refreshCatalogSelection];
+}
+
+- (void)refreshCatalogSelection {
+    if (self.catalog) [self.catalog setInstalledPets:[self.actions petPickerOptions] currentID:[self.actions currentPetID]];
+}
+
+- (void)dealloc {
+    [_catalog pausePreviews];
+    [_previewQueue cancelAllOperations];
+    [self stopWatchingPetsDirectory];
+}
+
+- (void)petDidChange:(NSNotification *)notification {
+    // 删掉当前那只时 AppDelegate 会换到下一只并发这条通知，此时列表也少了一只。
+    [self reloadPickerIfChanged];
+    [self updatePetSelection];
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (notification.object != self.view.window) return;
+    if (self.petTabs.selectedSegment == 2) [self.studio refresh];
+    if (!self.petsWatcher) [self startWatchingPetsDirectory];
+    [self reloadPickerIfChanged];
+}
+
+- (void)startWatchingPetsDirectory {
+    [self stopWatchingPetsDirectory];
+    int descriptor = open(OwnPetsDirectory().fileSystemRepresentation, O_EVTONLY);
+    if (descriptor < 0) return;
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)descriptor,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME, dispatch_get_main_queue());
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(source, ^{
+        typeof(self) page = weakSelf;
+        if (!page) return;
+        // 文件夹本身被删或改名，旧描述符就废了，重新打开。
+        if (dispatch_source_get_data(source) & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+            [page startWatchingPetsDirectory];
+        }
+        // `pet add` 会连着改好几次（临时目录、改名），合并成一次重排。
+        [NSObject cancelPreviousPerformRequestsWithTarget:page selector:@selector(reloadPickerIfChanged) object:nil];
+        [page performSelector:@selector(reloadPickerIfChanged) withObject:nil afterDelay:0.3];
+    });
+    dispatch_source_set_cancel_handler(source, ^{ close(descriptor); });
+    self.petsWatcher = source;
+    dispatch_resume(source);
+}
+
+- (void)stopWatchingPetsDirectory {
+    if (!self.petsWatcher) return;
+    dispatch_source_cancel(self.petsWatcher);
+    self.petsWatcher = nil;
+}
+
+- (void)reloadPickerIfChanged {
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (NSDictionary *option in [self.actions petPickerOptions] ?: @[]) [ids addObject:option[@"id"]];
+    if (self.renderedPetIDs && [ids isEqualToArray:self.renderedPetIDs]) return;
+    [self rebuildPicker];
+}
+
+- (void)buildContent {
+    __weak typeof(self) weakSelf = self;
+
+    NSStackView *rows = [NSStackView stackViewWithViews:@[]];
+    rows.orientation = NSUserInterfaceLayoutOrientationVertical;
+    rows.alignment = NSLayoutAttributeLeading;
+    rows.spacing = 10;
+    self.pickerRows = rows;
+    [self.form addView:rows];
+    [self rebuildPicker];
+
+    // 大小
+    NSSlider *scale = [self sliderWithMinimum:CCPetsPetMinimumScale maximum:CCPetsPetMaximumScale width:200];
+    NSTextField *scaleLabel = [self sliderValueLabel];
+    [self bind:scale to:^(NSSlider *sender) { [weakSelf.actions updatePetScale:sender.doubleValue]; }];
+    [self.reloaders addObject:^{
+        CGFloat value = CCPetsPetScalePreference();
+        scale.doubleValue = value;
+        scaleLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)lround(value * 100)];
+    }];
+    [self.form addGroupWithTitle:nil rows:@[
+        [CCPetsFormBuilder rowWithTitle:L(@"Pet Size") controls:@[scale, scaleLabel]],
+        [self switchRowWithTitle:L(@"Import Codex Pets") subtitle:L(@"Copy pets from ~/.codex/pets into your own folder")
+            key:ImportCodexPetsKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateImportCodexPets:enabled]; }],
+    ] footer:nil];
+
+    // 碎碎念
+    NSSegmentedControl *frequency = [self segmentedWithOptions:@[
+        @[L(@"Rarely"), @"low"], @[L(@"Normal"), @"normal"], @[L(@"Often"), @"high"], @[L(@"Chatty"), @"chatty"]]
+        selected:^id { return [NSUserDefaults.standardUserDefaults stringForKey:PetSpeechFrequencyKey] ?: @"normal"; }
+        action:^(NSString *value) { [weakSelf.actions updateSpeechFrequency:value]; }];
+    NSPopUpButton *source = [self popUpWithOptions:@[
+        @[L(@"Pet-specific Lines"), PetPhrasesSourcePet], @[L(@"Default Lines"), PetPhrasesSourceDefault]]
+        selected:^id { return PetPhrasesSource(); }
+        action:^(NSString *value) { [weakSelf.actions updatePhrasesSource:value]; }];
+
+    // 先抽一句给用户看，满意再让桌面上的宠物说：换了台词来源能马上听到区别。
+    NSTextField *sample = CCPetsLabel(@"", 12, NSFontWeightRegular, CCPetsSecondaryInkColor());
+    [sample setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.sampleLine = sample;
+    NSButton *say = [self smallButtonWithTitle:L(@"Say It") action:^{
+        NSString *text = weakSelf.sampleLine.toolTip;
+        if (text.length == 0) text = [weakSelf.actions sampleSpeechLine];
+        if (text.length > 0) [weakSelf.actions presentSpeechText:text];
+        [weakSelf drawSampleLine];
+    }];
+    NSButton *edit = [self smallButtonWithTitle:L(@"Edit Lines…") action:^{ [weakSelf.actions editPhrasesFile:nil]; }];
+    [self drawSampleLine];
+    [self.reloaders addObject:^{ [weakSelf drawSampleLine]; }];
+
+    [self.form addGroupWithTitle:L(@"Chatter") rows:@[
+        [self switchRowWithTitle:L(@"Let the pet talk on its own") subtitle:nil key:PetSpeechEnabledKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateSpeechEnabled:enabled]; }],
+        [CCPetsFormBuilder rowWithTitle:L(@"Frequency") controls:@[frequency]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Line Source") controls:@[source]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Try a Line") controls:@[sample, say, edit]],
+    ] footer:nil];
+
+    // 戳它的反应是宠物自己的性格，和碎碎念放在一起，不和系统通知混在一页。
+    [self.form addGroupWithTitle:L(@"Click Reactions") rows:@[
+        [self switchRowWithTitle:L(@"React when poked") subtitle:nil key:PetInteractionEnabledKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
+            [actions updatePetInteractionEnabled:enabled];
+        }],
+        [self stepperRowWithTitle:L(@"Hearts After") key:PetInteractionHeartThresholdKey
+            minimum:2 maximum:20 increment:1 fallback:3
+            format:^NSString *(double value) { return ClickCountText((NSInteger)value); }],
+        [self stepperRowWithTitle:L(@"Annoyed After") key:PetInteractionAnnoyedThresholdKey
+            minimum:3 maximum:50 increment:1 fallback:10
+            format:^NSString *(double value) { return ClickCountText((NSInteger)value); }],
+        [self stepperRowWithTitle:L(@"Click Window") key:PetInteractionIntervalKey
+            minimum:0.4 maximum:3.0 increment:0.1 fallback:1.2
+            format:^NSString *(double value) {
+            return [[NSString stringWithFormat:@"%.1f", value] stringByAppendingString:L(@" s")];
+        }],
+    ] footer:nil];
+}
+
+- (void)drawSampleLine {
+    NSString *text = [self.actions sampleSpeechLine];
+    self.sampleLine.toolTip = text;
+    self.sampleLine.stringValue = text.length > 0 ? [NSString stringWithFormat:L(@"“%@”"), text] : @"";
+}
+
+// 宠物卡片：精灵图 + 名字 + 来源。最后一张是「添加宠物」，切到在线目录。
+- (void)rebuildPicker {
+    [self.previewQueue cancelAllOperations];
+    for (NSView *view in [self.pickerRows.arrangedSubviews copy]) {
+        [self.pickerRows removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    [self.petTiles removeAllObjects];
+    [self.petSprites removeAllObjects];
+    [self.petDeleteButtons removeAllObjects];
+    [self.petDeleteItems removeAllObjects];
+    NSArray<NSDictionary *> *options = [self.actions petPickerOptions] ?: @[];
+    self.renderedPetIDs = [options valueForKey:@"id"];
+    NSMutableArray<NSView *> *tiles = [NSMutableArray array];
+    __weak typeof(self) weakSelf = self;
+    for (NSDictionary *option in options) {
+        NSString *petID = option[@"id"];
+        CCPetsSpriteView *sprite = [[CCPetsSpriteView alloc] initWithFrame:NSZeroRect];
+        CCPetsTileView *tile = [self tileWithTop:sprite title:option[@"name"]
+            subtitle:[option[@"builtin"] boolValue] ? L(@"Built-in") : L(@"Your folder")];
+        tile.onClick = ^{ [weakSelf.actions switchPetToID:petID]; };
+        tile.toolTip = option[@"name"];
+        self.petTiles[petID] = tile;
+        self.petSprites[petID] = sprite;
+        if (![option[@"builtin"] boolValue]) [self attachDeleteControlsToTile:tile option:option];
+        [tiles addObject:tile];
+        [self loadSheetForOption:option intoSprite:sprite];
+    }
+    NSTextField *plus = CCPetsLabel(@"+", 30, NSFontWeightLight, CCPetsTertiaryInkColor());
+    plus.alignment = NSTextAlignmentCenter;
+    CCPetsTileView *add = [self tileWithTop:plus title:L(@"Add a Pet") subtitle:L(@"Community Pets")];
+    add.onClick = ^{ [weakSelf showDiscovery]; };
+    add.toolTip = L(@"Pick and install community pets.");
+    [tiles addObject:add];
+
+    for (NSUInteger start = 0; start < tiles.count; start += PetPickerColumns) {
+        NSMutableArray<NSView *> *rowViews = [NSMutableArray array];
+        for (NSUInteger index = start; index < start + PetPickerColumns; index++) {
+            // 末行不满时用空视图占位，卡片宽度和上面几行对齐。
+            [rowViews addObject:index < tiles.count ? tiles[index] : [NSView new]];
+        }
+        NSStackView *row = [NSStackView stackViewWithViews:rowViews];
+        row.distribution = NSStackViewDistributionFillEqually;
+        row.spacing = 10;
+        row.alignment = NSLayoutAttributeTop;
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.pickerRows addArrangedSubview:row];
+        [row.widthAnchor constraintEqualToAnchor:self.pickerRows.widthAnchor].active = YES;
+    }
+    [self updatePetSelection];
+}
+
+- (void)attachDeleteControlsToTile:(CCPetsTileView *)tile option:(NSDictionary *)option {
+    NSString *petID = option[@"id"];
+    NSString *name = option[@"name"];
+    __weak typeof(self) weakSelf = self;
+    void (^confirm)(void) = ^{ [weakSelf confirmDeletePetWithID:petID name:name]; };
+
+    NSButton *trash = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"trash"
+        accessibilityDescription:L(@"Delete pet")] target:nil action:nil];
+    trash.bordered = NO;
+    trash.contentTintColor = CCPetsSecondaryInkColor();
+    trash.toolTip = L(@"Delete pet");
+    [self bind:trash to:^(id sender) { confirm(); }];
+    trash.translatesAutoresizingMaskIntoConstraints = NO;
+    [tile addSubview:trash];
+    [NSLayoutConstraint activateConstraints:@[
+        [trash.topAnchor constraintEqualToAnchor:tile.topAnchor constant:6],
+        [trash.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-6],
+        [trash.widthAnchor constraintEqualToConstant:20],
+        [trash.heightAnchor constraintEqualToConstant:20],
+    ]];
+    tile.hoverAccessoryView = trash;
+
+    // 右键菜单：键盘 / 旁白用户摸不到悬停按钮，也给他们一条路。
+    CCPetsSettingsHandler *handler = [CCPetsSettingsHandler new];
+    handler.block = ^(id sender) { confirm(); };
+    [self.handlers addObject:handler];
+    NSMenu *menu = [NSMenu new];
+    menu.autoenablesItems = NO;
+    NSMenuItem *item = [menu addItemWithTitle:L(@"Delete pet") action:@selector(invoke:) keyEquivalent:@""];
+    item.target = handler;
+    tile.menu = menu;
+
+    self.petDeleteButtons[petID] = trash;
+    self.petDeleteItems[petID] = item;
+}
+
+- (void)confirmDeletePetWithID:(NSString *)petID name:(NSString *)name {
+    if ([petID isEqualToString:[self.actions currentPetID]]) return;
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = [NSString stringWithFormat:L(@"Delete “%@”?"), name ?: @""];
+    alert.informativeText = L(@"This can't be undone. Continue?");
+    NSButton *deleteButton = [alert addButtonWithTitle:L(@"Delete")];
+    deleteButton.hasDestructiveAction = YES;
+    [alert addButtonWithTitle:L(@"Cancel")];
+    __weak typeof(self) weakSelf = self;
+    void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        // 删除失败时 AppDelegate 自己会弹错误，这里只管成功后重排列表。
+        if ([weakSelf.actions deletePetWithID:petID]) [weakSelf rebuildPicker];
+    };
+    NSWindow *window = self.view.window;
+    if (window) [alert beginSheetModalForWindow:window completionHandler:finish];
+    else finish([alert runModal]);
+}
+
+- (CCPetsTileView *)tileWithTop:(NSView *)top title:(NSString *)title subtitle:(NSString *)subtitle {
+    CCPetsTileView *tile = [CCPetsTileView new];
+    NSTextField *name = CCPetsLabel(title, 12, NSFontWeightSemibold, CCPetsInkColor());
+    NSTextField *detail = CCPetsLabel(subtitle, 11, NSFontWeightRegular, CCPetsTertiaryInkColor());
+    for (NSTextField *label in @[name, detail]) {
+        label.alignment = NSTextAlignmentCenter;
+        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+            forOrientation:NSLayoutConstraintOrientationHorizontal];
+    }
+    for (NSView *view in @[top, name, detail]) {
+        view.translatesAutoresizingMaskIntoConstraints = NO;
+        [tile addSubview:view];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        // 素材格子是 140×150，按同样比例缩小。
+        [top.topAnchor constraintEqualToAnchor:tile.topAnchor constant:12],
+        [top.centerXAnchor constraintEqualToAnchor:tile.centerXAnchor],
+        [top.widthAnchor constraintEqualToConstant:66],
+        [top.heightAnchor constraintEqualToConstant:72],
+        [name.topAnchor constraintEqualToAnchor:top.bottomAnchor constant:6],
+        [name.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:8],
+        [name.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-8],
+        [detail.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:1],
+        [detail.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:8],
+        [detail.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-8],
+        [detail.bottomAnchor constraintEqualToAnchor:tile.bottomAnchor constant:-12],
+    ]];
+    return tile;
+}
+
+// 后台逐张解码，视图只持有独立的第一行。切页、重建列表后丢弃旧结果。
+- (void)loadSheetForOption:(NSDictionary *)option intoSprite:(CCPetsSpriteView *)sprite {
+    NSString *path = option[@"path"];
+    NSInteger rowCount = [option[@"rowCount"] integerValue] ?: 9;
+    __weak CCPetsSpriteView *weakSprite = sprite;
+    [self.previewQueue addOperationWithBlock:^{
+        @autoreleasepool {
+            if (!weakSprite || !path.length) return;
+            NSImage *strip = CCPetsInstalledPetPreview(path, rowCount);
+            if (strip) dispatch_async(dispatch_get_main_queue(), ^{ [weakSprite setSheet:strip rowCount:1]; });
+        }
+    }];
+}
+
+- (void)updatePetSelection {
+    [self refreshCatalogSelection];
+    NSString *current = [self.actions currentPetID];
+    [self.petTiles enumerateKeysAndObjectsUsingBlock:^(NSString *petID, CCPetsTileView *tile, BOOL *stop) {
+        BOOL selected = [petID isEqualToString:current];
+        tile.selected = selected;
+        // 只让选中的那只动，其余停在第一帧。
+        self.petSprites[petID].playing = selected;
+        NSButton *trash = self.petDeleteButtons[petID];
+        if (trash) {
+            trash.hidden = YES;
+            tile.hoverAccessoryView = selected ? nil : trash;
+            self.petDeleteItems[petID].enabled = !selected;
+        }
+    }];
+}
+
+@end
+
+#pragma mark - 提醒
+
+@implementation CCPetsAlertsPage
+
+- (NSString *)pageTitle {
+    return L(@"Alerts");
+}
+
+- (void)buildContent {
+    self.form.subtitleLabel.hidden = YES;
+    [self.form addGroupWithTitle:L(@"Notifications") rows:@[
+        [self notificationRowWithTitle:L(@"Awaiting approval") subtitle:nil
+            key:NotificationApprovalKey],
+        [self notificationRowWithTitle:L(@"Task failed") subtitle:nil key:NotificationFailureKey],
+        [self notificationRowWithTitle:L(@"Task done") subtitle:nil key:NotificationCompletionKey],
+        [self notificationRowWithTitle:L(@"Stalled") subtitle:nil
+            key:NotificationStallKey],
+    ] footer:nil];
+
+    [self.form addGroupWithTitle:L(@"Desktop Status Card") rows:@[
+        [self switchRowWithTitle:L(@"Show Status Card") subtitle:nil
+            key:StatusBubbleExpandedKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateStatusBubbleExpanded:enabled]; }],
+        [CCPetsFormBuilder rowWithTitle:L(@"Pet alerts") controls:@[
+            [self smallButtonWithTitle:L(@"Manage Bridge alerts…") action:^{ [CCPetsMainWindowController presentBridgeSettings]; }]
+        ]],
+    ] footer:nil];
+}
+
+@end
+
+#pragma mark - 通用
+
 @interface CCPetsGeneralPage ()
 @property(nonatomic) CCPetsGlassView *glassPreview;
-@property(nonatomic, copy) NSArray<NSDictionary *> *usageProfiles;
 // 终端跳转只用一张卡片，行随检测结果重建；未运行 / 不支持的折叠到末尾一行。
 @property(nonatomic) NSView *terminalJumpCard;
 @property(nonatomic) BOOL terminalJumpShowAll;
@@ -993,14 +1073,6 @@ static const CGFloat QuotaCardGripHitWidth = 20;
 
 // 汇总预览外的玻璃：被拉宽时圆角跟着内容一起等比放大，和真实面板的比例一致。
 @implementation CCPetsGeneralPage
-
-- (void)loadView {
-    [super loadView];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
-        name:CCPetsProfilesDidChangeNotification object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesDidChange:)
-        name:CCPetsWorkbenchQuotasDidChangeNotification object:nil];
-}
 
 - (void)viewWillAppear {
     [super viewWillAppear];
@@ -1061,7 +1133,10 @@ static const CGFloat QuotaCardGripHitWidth = 20;
     BOOL ghostty = [terminal[@"group"] isEqualToString:@"ghostty"];
     NSString *title = [bundleID isEqualToString:@"com.apple.Terminal"] ? L(@"macOS Terminal") : terminal[@"name"];
     if (ghostty && [terminal[@"version"] length]) title = [NSString stringWithFormat:@"%@ %@", title, terminal[@"version"]];
-    NSString *granted = ghostty ? L(@"Selects the tab and split by TTY")
+    NSString *granted = [terminal[@"group"] isEqualToString:@"rex"]
+        ? (CCPetsRexRemoteControlEnabled() ? L(@"Selects the session and tab")
+            : L(@"Selects the session only — turn on Remote Control in Rex Settings → General to select the tab"))
+        : ghostty ? L(@"Selects the tab and split by TTY")
         : ([bundleID isEqualToString:@"com.googlecode.iterm2"] ? L(@"Selects the session by TTY") : L(@"Selects the tab by TTY"));
     NSString *subtitle;
     NSArray<NSView *> *controls;
@@ -1300,50 +1375,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
     [CCPetsFormBuilder replaceRowsInCard:self.terminalJumpCard withRows:rows];
 }
 
-- (NSArray<NSDictionary *> *)currentUsageProfiles {
-    NSMutableArray<NSDictionary *> *profiles = [NSMutableArray array];
-    for (NSString *provider in @[@"claude", @"codex"]) {
-        NSArray *registered = CCPetsProfilesForProvider(provider);
-        [profiles addObjectsFromArray:registered.count > 0 ? registered : @[@{@"provider": provider}]];
-    }
-    [profiles addObjectsFromArray:CCPetsProfilesForProvider(CCPetsProfileProviderAntigravity)];
-    return profiles.copy;
-}
-
-- (NSView *)quotaCardOrderRow {
-    __weak typeof(self) weakSelf = self;
-    CCPetsQuotaOrderTable *table = [[CCPetsQuotaOrderTable alloc] initWithFrame:NSMakeRect(0, 0, 150, 26)];
-    table.autoresizingMask = NSViewWidthSizable;
-    table.orderChanged = ^(NSArray<NSString *> *order) { [weakSelf.actions updateQuotaCardOrder:order]; };
-
-    NSScrollView *list = [NSScrollView new];
-    list.drawsBackground = NO;
-    list.hasVerticalScroller = NO;
-    list.documentView = table;
-    [list.widthAnchor constraintEqualToConstant:150].active = YES;
-    NSLayoutConstraint *height = [list.heightAnchor constraintEqualToConstant:table.rowHeight];
-    height.active = YES;
-
-    [self.reloaders addObject:^{
-        table.providerKeys = [weakSelf.actions quotaCardOrderForSettings] ?: @[];
-        height.constant = MAX(1, table.providerKeys.count) * table.rowHeight;
-        [table setFrameSize:NSMakeSize(table.frame.size.width, height.constant)];
-    }];
-    return [CCPetsFormBuilder rowWithTitle:L(@"Quota Card Order")
-        subtitle:L(@"Drag to reorder cards in the hover panel") controls:@[list]];
-}
-
-- (void)reloadValues {
-    if (![self.usageProfiles isEqualToArray:[self currentUsageProfiles]]) {
-        // 新增、移除、改名或重新定位账号后重建行，同时释放旧控件的闭包。
-        [self.handlers removeAllObjects];
-        [self.reloaders removeAllObjects];
-        [self.form removeAllContent];
-        [self buildContent];
-    }
-    [super reloadValues];
-}
-
 - (NSString *)pageTitle {
     return L(@"Settings");
 }
@@ -1547,80 +1578,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
         @[L(@"System Default"), @"system"], @[L(@"Light"), @"light"], @[L(@"Dark"), @"dark"]]
         selected:^id { return CCPetsMainWindowAppearancePreference(); }
         action:^(NSString *value) { CCPetsPrefSetObject(CCPetsMainWindowAppearanceKey, value); }];
-    [self.form addGroupWithTitle:nil rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Language") controls:@[language]],
-        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance")
-            subtitle:L(@"Only this window; the pet's panels follow Panel Appearance above") controls:@[appearance]],
-    ] footer:nil];
-
-    // 显示位置：桌宠、菜单栏图标或两者都要。仅菜单栏时状态卡、气泡和悬停面板都不出现。
-    NSSegmentedControl *displayMode = [self segmentedWithOptions:@[
-        @[L(@"Desktop Pet"), CCPetsDisplayModePet], @[L(@"Pet + Menu Bar"), CCPetsDisplayModeBoth],
-        @[L(@"Menu Bar Only"), CCPetsDisplayModeMenuBar]]
-        selected:^id { return CCPetsDisplayMode(); }
-        action:^(NSString *value) { [weakSelf.actions updateDisplayMode:value]; }];
-    [self.form addGroupWithTitle:L(@"Show In") rows:@[
-        [CCPetsFormBuilder rowWithTitle:L(@"Display")
-            subtitle:L(@"Menu bar only hides the pet, its status card, speech and hover panel; notifications still work")
-            controls:@[displayMode]],
-        [self switchRowWithTitle:L(@"Quota in Menu Bar")
-            subtitle:L(@"Lowest 5-hour quota left; orange at 20% or below, red at 10%")
-            key:CCPetsMenuBarShowsPercentKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateMenuBarShowsPercent:enabled]; }],
-    ] footer:nil];
-
-    [self.form addGroupWithTitle:L(@"Launch Protection") rows:@[
-        [self switchRowWithTitle:@"Shadowrocket"
-            subtitle:L(@"Check official Claude and Codex endpoints. Antigravity checks the VPN connection.")
-            key:CCPetsShadowrocketLaunchCheckKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
-                CCPetsPrefSetBool(CCPetsShadowrocketLaunchCheckKey, enabled);
-            }],
-        [self switchRowWithTitle:L(@"Strict Routing")
-            subtitle:L(@"When Shadowrocket protection is on, block Claude and Codex if their endpoint cannot be determined.")
-            key:CCPetsLaunchProtectionStrictRoutingKey
-            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
-                CCPetsPrefSetBool(CCPetsLaunchProtectionStrictRoutingKey, enabled);
-            }],
-    ] footer:nil];
-
-    // 悬停面板：每家一个胶囊，点一下在订阅额度和 Token 用量之间切换，和右键菜单同一个样子。
-    [self.form addGroupTitle:L(@"Hover Panel") note:L(@"Click a pill to switch")];
-    NSMutableArray<NSView *> *panelRows = [NSMutableArray array];
-    self.usageProfiles = [self currentUsageProfiles];
-    for (NSDictionary *profile in self.usageProfiles) {
-        NSString *provider = CCPetsProviderForProfileProvider(profile[@"provider"]).name ?: profile[@"provider"];
-        NSString *name = profile[@"displayName"] ?: provider;
-        if ([profile[@"provider"] isEqual:CCPetsProfileProviderAntigravity]) {
-            name = CCPetsProfileIsOfficialDefault(profile) && ![profile[@"customName"] boolValue]
-                ? @"Antigravity CLI" : [NSString stringWithFormat:@"Antigravity CLI · %@", name];
-        }
-        CCPetsPillButton *pill = [CCPetsPillButton new];
-        [pill setAccessibilityLabel:[NSString stringWithFormat:L(@"%@ usage display"), name]];
-        NSView *row = [CCPetsFormBuilder rowWithTitle:name subtitle:@" " controls:@[pill]];
-        NSTextField *detail = [self subtitleLabelInRow:row];
-        [self bind:pill to:^(id sender) {
-            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
-            if (!current || !CCPetsProfileCanSwitchUsageMode(current)) return;
-            BOOL api = CCPetsProfileShowsAPIUsage(current);
-            if (current[@"id"]) [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forProfileID:current[@"id"]];
-            else [weakSelf.actions updateUsageDisplayMode:api ? @"subscription" : @"api" forKey:CCPetsUsageModePreferenceKey(current)];
-        }];
-        [self.reloaders addObject:^{
-            NSDictionary *current = profile[@"id"] ? CCPetsProfileWithID(profile[@"id"]) : profile;
-            BOOL api = current && CCPetsProfileShowsAPIUsage(current);
-            pill.enabled = current && CCPetsProfileCanSwitchUsageMode(current);
-            pill.toolTip = pill.enabled ? nil : L(@"API authentication: usage display is fixed to API.");
-            pill.title = api ? L(@"API") : L(@"Plan");
-            // 订阅用绿、用量用蓝，和右键菜单里的胶囊一致。
-            pill.fillColor = api ? CCPetsChartColor(6) : CCPetsChartColor(5);
-            detail.stringValue = !pill.enabled ? L(@"API authentication: usage display is fixed to API.")
-                : (api ? L(@"Token usage: today's new and cached tokens")
-                    : L(@"Plan quota: what's left of the 5-hour and weekly limits"));
-        }];
-        [panelRows addObject:row];
-    }
-    [panelRows addObject:[self quotaCardOrderRow]];
     // 三项可以任意组合：用"可多选"的分段控件，一行放得下，也和上面的分段控件一个样子。
     NSArray<NSString *> *metricKeys = @[SystemCPUEnabledKey, SystemTemperatureEnabledKey, SystemMemoryEnabledKey];
     NSSegmentedControl *metrics = [NSSegmentedControl segmentedControlWithLabels:@[@"CPU", L(@"Temperature"), L(@"Memory")]
@@ -1638,12 +1595,44 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
             [metrics setSelected:CCPetsPrefBool(metricKeys[index]) forSegment:(NSInteger)index];
         }
     }];
-    [panelRows insertObject:[CCPetsFormBuilder rowWithTitle:L(@"System Status") controls:@[metrics]] atIndex:0];
-    [self.form addGroupWithTitle:nil rows:panelRows footer:nil];
+    [self.form addGroupWithTitle:nil rows:@[
+        [CCPetsFormBuilder rowWithTitle:L(@"Language") controls:@[language]],
+        [CCPetsFormBuilder rowWithTitle:L(@"Window Appearance") controls:@[appearance]],
+        [CCPetsFormBuilder rowWithTitle:L(@"System Status") controls:@[metrics]],
+    ] footer:nil];
+
+    // 显示位置：桌宠、菜单栏图标或两者都要。仅菜单栏时状态卡、气泡和悬停面板都不出现。
+    NSSegmentedControl *displayMode = [self segmentedWithOptions:@[
+        @[L(@"Desktop Pet"), CCPetsDisplayModePet], @[L(@"Pet + Menu Bar"), CCPetsDisplayModeBoth],
+        @[L(@"Menu Bar Only"), CCPetsDisplayModeMenuBar]]
+        selected:^id { return CCPetsDisplayMode(); }
+        action:^(NSString *value) { [weakSelf.actions updateDisplayMode:value]; }];
+    [self.form addGroupWithTitle:L(@"Show In") rows:@[
+        [CCPetsFormBuilder rowWithTitle:L(@"Display") controls:@[displayMode]],
+        [self switchRowWithTitle:L(@"Quota in Menu Bar")
+            subtitle:nil
+            key:CCPetsMenuBarShowsPercentKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) { [actions updateMenuBarShowsPercent:enabled]; }],
+    ] footer:nil];
+
+    [self.form addGroupWithTitle:L(@"Launch Protection") rows:@[
+        [self switchRowWithTitle:@"Shadowrocket"
+            subtitle:nil
+            key:CCPetsShadowrocketLaunchCheckKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
+                CCPetsPrefSetBool(CCPetsShadowrocketLaunchCheckKey, enabled);
+            }],
+        [self switchRowWithTitle:L(@"Strict Routing")
+            subtitle:nil
+            key:CCPetsLaunchProtectionStrictRoutingKey
+            apply:^(id<CCPetsSettingsActions> actions, BOOL enabled) {
+                CCPetsPrefSetBool(CCPetsLaunchProtectionStrictRoutingKey, enabled);
+            }],
+    ] footer:nil];
 
     // 终端跳转：一张卡片，行在 refreshIDEIntegration 拿到检测结果后填入。
     [self.form addGroupTitle:L(@"Terminal Jump") note:L(@"Click an agent card to return to its terminal")
-        info:L(@"Terminal, iTerm2 and Ghostty are located by TTY through AppleScript and need CC Pets allowed under System Settings → Privacy & Security → Automation. JetBrains IDEs need the CC Pets Terminal plugin (2026.2 / 2026.3, local Reworked terminal), installed in each IDE separately. VS Code and its forks such as Cursor and Windsurf need the CC Pets Terminal extension, installed in each app separately; remote windows are not supported. Other terminals such as Warp are only brought forward.")];
+        info:L(@"Click the pet’s status bubble to jump to its terminal. Install the required plugin to enable this feature.")];
     NSView *checking = [CCPetsFormBuilder rowWithTitle:L(@"Checking…") controls:@[]];
     self.terminalJumpCard = [self.form addGroupWithTitle:nil rows:@[checking] footer:nil];
     self.terminalJumpSnapshot = nil;
@@ -1656,14 +1645,6 @@ static NSString *TerminalJumpShortState(NSDictionary *item, BOOL vscode) {
 
 - (NSString *)displayPath:(NSString *)path {
     return path.stringByAbbreviatingWithTildeInPath;
-}
-
-// rowWithTitle:subtitle: 里的说明标签，胶囊切换时要跟着改文字。
-- (NSTextField *)subtitleLabelInRow:(NSView *)row {
-    NSStackView *stack = (NSStackView *)row;
-    NSStackView *titles = (NSStackView *)stack.arrangedSubviews.firstObject;
-    if (![titles isKindOfClass:NSStackView.class]) return nil;
-    return (NSTextField *)titles.arrangedSubviews.lastObject;
 }
 
 // level 是实际不透明度百分比（0–45）。

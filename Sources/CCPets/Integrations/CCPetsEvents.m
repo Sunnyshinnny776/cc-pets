@@ -1,5 +1,6 @@
 #import "CCPetsL10n.h"
 #import "CCPetsEvents.h"
+#import "CCPetsProcessIdentity.h"
 #import "CCPetsPaths.h"
 #import "CCPetsTerminalFocus.h"
 #import <sys/stat.h>
@@ -23,13 +24,19 @@ NSString *SanitizedShortString(id value, NSUInteger maximumLength) {
 NSString *NormalizedAgentProfileID(id value) {
     if (![value isKindOfClass:NSString.class]) return @"";
     NSString *identifier = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:"];
+    static NSCharacterSet *invalid;
+    static NSRegularExpression *legacy;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:"].invertedSet;
+        legacy = [NSRegularExpression regularExpressionWithPattern:
+            @"\\A(codex|claude)([0-9a-f]{16})\\z" options:0 error:nil];
+    });
     // 拒绝非法标识，不能删除字符后误认成另一个账号。
     if (identifier.length == 0 || identifier.length > 128 ||
-        [identifier rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return @"";
-    NSRegularExpression *legacy = [NSRegularExpression regularExpressionWithPattern:
-        @"\\A(codex|claude)([0-9a-f]{16})\\z" options:0 error:nil];
+        [identifier rangeOfCharacterFromSet:invalid].location != NSNotFound) return @"";
+    if (identifier.length != 21 && identifier.length != 22) return identifier;
     return [legacy stringByReplacingMatchesInString:identifier options:0
         range:NSMakeRange(0, identifier.length) withTemplate:@"$1:$2"];
 }
@@ -224,14 +231,17 @@ BOOL HookValueIndicatesFailure(id value) {
     return HookValueIndicatesFailureAtDepth(value, 0);
 }
 
-int RecordHookEvent(void) {
+NSDictionary *ReadHookPayload(void) {
     NSData *input = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
     NSDictionary *payload = input.length > 0 ? [NSJSONSerialization JSONObjectWithData:input options:0 error:nil] : nil;
-    if (![payload isKindOfClass:NSDictionary.class]) return EXIT_SUCCESS;
+    return [payload isKindOfClass:NSDictionary.class] ? payload : nil;
+}
+
+int RecordHookEvent(NSDictionary *payload, NSString *provider, NSNumber *clientPID) {
     NSString *event = payload[@"hook_event_name"];
     if (![event isKindOfClass:NSString.class] || event.length == 0) return EXIT_SUCCESS;
-    NSString *provider = ProviderFromEnvironment();
     NSDictionary *terminal = TerminalFocusTargetForHook(payload, provider);
+    if ([terminal[@"deferredSessionEnd"] boolValue]) return EXIT_SUCCESS;
     BOOL lifecycle = [event isEqualToString:@"SessionStart"] || [event isEqualToString:@"SessionEnd"];
     // 桌面会话不经过 CLI 包装器，必须记录生命周期，但消费端不播报任务完成。
     // Codex 的结束事件即使缺少回跳目标也要保留，以 session_id 清理记录。
@@ -252,6 +262,10 @@ int RecordHookEvent(void) {
         @"state": autoReview ? @"auto_review" : NormalizedStateForEvent(event, failed),
         @"timestamp": @([NSDate.date timeIntervalSince1970])
     } mutableCopy];
+    if (clientPID) {
+        record[@"clientPid"] = clientPID;
+        record[@"clientStartedAt"] = @(CCPetsProcessStartedAt(clientPID.intValue));
+    }
     if (session.length > 0) record[@"session"] = session;
     NSString *cwd = SanitizedWorkingDirectory(payload[@"cwd"]);
     if (cwd.length > 0) record[@"cwd"] = cwd;

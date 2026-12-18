@@ -241,8 +241,6 @@
                 withAttributes:[self textAttributesWithSize:12 color:secondary
                     weight:NSFontWeightRegular]];
         }
-        // 官方窗口拿不到时（账号没有这个窗口、或响应里没带），Token 走的是本机滚动窗口。
-        // 说清楚这一行的口径，比留一个 `--` 让人以为是渲染坏了要好。
         NSString *resetValue = [self resetText:window[@"quota"]
             showDate:[window[@"showDate"] boolValue]];
         NSString *reset = [resetValue isEqualToString:@"--"]
@@ -250,13 +248,10 @@
         [self drawText:reset inRect:NSMakeRect(x, NSMinY(card) + 46, 160, 18)
             size:11 weight:NSFontWeightRegular color:secondary dotColor:nil];
         // 两个主题统一使用紧凑文案；脚注里已说明 Token 即本机统计的已用量。
-        // Antigravity 额度是账号窗口，CLI 和 App 的本机 Token 用量分别显示在上方。
-        if (!antigravity) {
-            NSString *tokenText = [NSString stringWithFormat:L(@"Used %@"),
-                [self formattedTokenCount:window[@"tokens"]]];
-            [self drawText:tokenText inRect:NSMakeRect(x, NSMinY(card) + 22, 142, 22) size:14
-                weight:NSFontWeightSemibold color:color dotColor:color];
-        }
+        NSString *tokenText = [NSString stringWithFormat:L(@"Used %@"),
+            [self formattedTokenCount:window[@"tokens"]]];
+        [self drawText:tokenText inRect:NSMakeRect(x, NSMinY(card) + 22, 142, 22) size:14
+            weight:NSFontWeightSemibold color:color dotColor:color];
     }
 
     CGFloat trendX = NSMinX(card) + 574;
@@ -326,12 +321,13 @@
     [NSGraphicsContext restoreGraphicsState];
 }
 - (void)drawRect:(NSRect)dirtyRect {
+    [self drawDashboardInRect:dirtyRect];
+}
+- (void)drawDashboardInRect:(NSRect)dirtyRect {
     [NSGraphicsContext saveGraphicsState];
     NSAffineTransform *scale = [NSAffineTransform transform];
     [scale scaleBy:QuotaScale];
     [scale concat];
-    NSArray<NSString *> *visibleProviders = [self visibleProviders];
-    NSArray<NSString *> *cardProviders = [self displayedCardProviders];
     const CGFloat height = [self logicalHeight];
     NSRect logicalBounds = NSMakeRect(0, 0, QuotaLogicalWidth, height);
     NSRect outer = NSInsetRect(logicalBounds, 1, 1);
@@ -408,23 +404,38 @@
         : L(@"No Agents online");
     [agentText drawInRect:NSMakeRect(agentIndicatorX + 16, height - 95, 160, 22)
         withAttributes:[self textAttributesWithSize:14 color:agentColor weight:NSFontWeightMedium]];
-    [self drawSystemMetricsEndingAtX:QuotaLogicalWidth - 28 y:height - 95];
+    if (NSMinY(dirtyRect) < (height - 65) * QuotaScale)
+        [self drawSystemMetricsEndingAtX:QuotaLogicalWidth - 28 y:height - 95];
 
     // 用量由定时器自动刷新，面板不再提供手动刷新按钮；右上角只留上次刷新的时间，
     // 与下一行的系统指标右边对齐。放回汇总条里会挤掉一整格 Provider 数据。
-    [[NSString stringWithFormat:L(@"Updated %@"), [self refreshAgeText]]
-        drawInRect:NSMakeRect(QuotaLogicalWidth - 28 - 200, height - 45, 200, 18)
-        withAttributes:[self rightAlignedTextAttributesWithSize:11 color:secondary
-            weight:NSFontWeightRegular]];
+    if (NSMaxY(dirtyRect) > (height - 52) * QuotaScale) {
+        self.displayedAge = [self refreshAgeText];
+        [[NSString stringWithFormat:L(@"Updated %@"), self.displayedAge]
+            drawInRect:NSMakeRect(QuotaLogicalWidth - 28 - 200, height - 45, 200, 18)
+            withAttributes:[self rightAlignedTextAttributesWithSize:11 color:secondary
+                weight:NSFontWeightRegular]];
+    }
 
-    if (visibleProviders.count > 0) {
+    // 脏区完全落在标题栏时，跳过账号汇总、曲线和所有卡片。
+    if (NSMinY(dirtyRect) >= (height - QuotaHeaderHeight + 2) * QuotaScale) {
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
+    self.lastCardDrawAt = NSDate.date.timeIntervalSince1970;
+    NSArray<NSString *> *visibleProviders = [self visibleProviders];
+    NSArray<NSString *> *cardProviders = [self displayedCardProviders];
+    NSRect logicalDamage = NSMakeRect(NSMinX(dirtyRect) / QuotaScale, NSMinY(dirtyRect) / QuotaScale,
+        NSWidth(dirtyRect) / QuotaScale, NSHeight(dirtyRect) / QuotaScale);
+    if (visibleProviders.count > 0 && NSIntersectsRect(logicalDamage, NSInsetRect(self.logicalSummaryRect, -4, -4))) {
         [self drawSummaryForProviders:visibleProviders primary:primary secondary:secondary
             accent:cyan];
     }
     // 绘制、tooltip 和轮播点击使用同一个逻辑画框。
     for (NSString *name in cardProviders) {
-        NSArray<NSDictionary *> *profiles = [self profilesForProvider:name];
         NSRect cardRect = [self logicalCardRectForProvider:name];
+        if (!NSIntersectsRect(logicalDamage, NSInsetRect(cardRect, -20, -4))) continue;
+        NSArray<NSDictionary *> *profiles = [self profilesForProvider:name];
         BOOL animating = [self.animatingCarouselProvider isEqualToString:name];
         if (animating) {
             NSTimeInterval elapsed = NSDate.date.timeIntervalSince1970 - self.carouselAnimationStartedAt;
