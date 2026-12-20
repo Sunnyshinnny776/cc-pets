@@ -7,6 +7,102 @@ truth for the version.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-20
+
+### New features
+
+- **HD ByteMochi.** The built-in pet now breathes, blinks, looks around and plays independent gestures. Custom pets can use the same layers for twitches and tail swishes. Pets with a sleep animation rest after three idle minutes by default.
+- **Discover Pets.** Open the PetDex catalog from **Pet → Discover Pets** or **Add a Pet**. Browse 25 pets per page, sorted by installs by default. Jump to a page, search, filter by kind or hide installed pets. Preview different states, choose **Use** or **Install Only**, and retry failed downloads. Clear cached thumbnails and rankings under `~/.cc-pets/cache/` with `cc-pets clean`.
+- **Pet Studio.** Install, update or remove the optional `cc-pets-studio` skill separately for Codex CLI, Claude Code and Antigravity CLI under **Pet → Pet Studio**. The bundled skill is version 1.0.0. App upgrades leave installed skills untouched. New artwork requires your own images or an image generation tool.
+- **Native Studio CLI.** Use `cc-pets studio` to plan gestures for a character, check for missing actions, generate GIF previews and install a pet without an extra runtime. Add individual gestures, check idle loops for jumps or export and repair idle layers. Install a copy or back up the original before replacing it.
+- **Larger animation packs.** Gesture strips and layer atlases can total 24 million pixels, with a 12-million-pixel limit per strip or atlas. Check remaining capacity with `cc-pets studio budget`, which warns at 90%. Older clients may skip gestures above 12 million combined pixels.
+- **Antigravity CLI and App.** Hooks drive status cards and stall reminders for both clients. Click an App session to bring it forward. Only the CLI reports approvals. `cc-pets install` adds the `agy-with-pet` launcher and `agy` shim. Register Gemini roots in Multi-Account or select one with `CC_PETS_ANTIGRAVITY_HOME`. Check hooks, MCP registration and launchers with `cc-pets doctor` and `cc-pets paths`.
+- **Antigravity usage and quota.** Filter CLI and App transcripts separately in Usage and see separate daily and seven-day hover panel totals. CC Pets reads subscription quota once per signed-in account via `agy -p /usage --output-format json`. API key mode shows local usage.
+- **Antigravity messaging.** The CLI reads mail on its next model call. Choose tools to preapprove with `--agy-allow`. To wake App conversations, enable the optional Sidecar with `cc-pets bridge configure --agy-app=on`, restart the App and start a turn in each target conversation.
+- **Slack across Macs.** Test and save Slack settings in **Bridge → Remote Connections**. Connect bots or discover online sessions on other Macs in a shared private channel. Address a session as `computer/session` and reply in the original thread. Bridge is off by default. Channel members can see the shared session list, messages and attachments. Delivery receipts do not confirm a read.
+- **Remote attachments.** Send up to eight files totaling 32 MiB per message. Both Macs need attachment support. Add `files:read` and `files:write` to each Slack app, then reinstall it in the workspace. Reconnect MCP or restart agent sessions after upgrading. Receipt cleanup removes local copies older than 48 hours. Slack files follow workspace retention rules. See the [Slack guide](./CC_BRIDGE.md#slack).
+- **Slack credentials.** The app and CLI use the same signed `cc-pets-remote` helper. The two tokens live in separate macOS Keychain items. Migration or an update to the helper itself may prompt once per item. Set up Slack again if you used `bridge-slack.json`. Source installs keep a matching helper alongside the installed app.
+- **Bridge activity and tab names.** The Bridge page brings together recent messages and settings. Codex and Claude Code show one line per arrival and receive pending messages in a single turn. The bundled Claude Code plugin can show summaries. Session identity and tool descriptions use less context. Turn on **Tab nicknames** in Bridge Settings (`--tab-title=on`) to append Bridge names to terminal tabs.
+- **Session list.** Identify sessions by provider and nickname, such as **Codex · otter**. The list abbreviates Antigravity CLI and App as **Agy** and **Agy App**. Worktree shows the current directory name. Hover to see it in full. The last activity time now appears below the tool in Doing.
+- **Rex navigation.** Click a bubble, status card or session row to return to a local Rex session. Grant Automation permission and enable **Remote Control** in Rex Settings → General for exact tab selection. If the split is closed or permission is denied, only Rex comes forward. Remote Rex hosts are unsupported.
+- **Hover Panel and System Status.** Choose each account’s usage display mode and drag providers under **Multi-Account → Hover Panel → Quota Card Order**. System Status now sits below Window Appearance in Settings.
+- **Launch protection.** When protection is on and the endpoint is unclear, CC Pets explains why and continues. Enable **Strict Routing** to block startup in that case. For `agy`, only the Shadowrocket connection is checked, without testing the exit region.
+- **Incremental usage tracking.** Read Codex and Claude Code logs in 256 KiB chunks. Codex rebuilds local summaries on first refresh and shares per-request deltas across windows. Antigravity resumes at the last complete line. Hooks refresh only the affected account. The quota dashboard updates data while hidden and draws when opened.
+- **Desktop performance.** Layered idle animations wake at the next movement. CC Pets caches HD frames and reuses typing, thinking and gesture frames. Unused frames are released when the pet hides, sleeps or macOS signals memory pressure. Menus reuse first frames and catalog previews are released on exit. Client exits and Bridge activity trigger updates, with periodic checks for missed events and disconnected terminals.
+
+### Bug fixes
+
+| Issue | What changed |
+| --- | --- |
+| Animation changes | Fixed a crash when the cache evicted the frame being displayed during an animation change. |
+| Low-quota alerts | Fixed a crash when taking a low-quota alert out of the queue. |
+| ByteMochi poses | Corrected the seated typing pose and keyboard edges, and removed the extra paw in the eye-rubbing and wake-up animations. |
+| Older pet packs | The player honors behavior flags saved as 0 or 1. Studio writes booleans for new packs. |
+| Codex resume | Status cards find the terminal that resumed a session, even after a directory change or a slow TUI start. |
+| Codex tabs | With multiple terminals open, focus and Bridge tab names follow the active session after `/new`, `/fork` or a reconnect. |
+| Stale terminal events | Late events from a previous Claude Code or Antigravity CLI terminal no longer take over the card or unregister the active session. |
+| Remote message focus | Outgoing remote messages focus the local sender. The menu bar and Sessions page count local sessions only. |
+| Slack disconnects | The adapter reconnects after Mac wake or a missed heartbeat so a stale connection cannot silently stop incoming messages. |
+| Slack permissions | Regular npm upgrades reuse the signed helper to avoid repeated Keychain prompts. Background reads retry on failure. |
+| Duplicate wake-ups | A late notice for a message Codex already read no longer triggers another model call. |
+| Delivery order | Concurrent messages are delivered in inbox order. |
+| Quota windows | Local Codex and Antigravity token totals match the displayed five-hour and weekly windows. Antigravity shows a placeholder if the reset time is missing. |
+| Gemini quota | Antigravity subscription cards use only Gemini limits, so a weekly reset no longer leaves an old Claude or GPT percentage on screen. |
+| Usage corrections | A corrected Antigravity step replaces its earlier token count instead of counting twice. |
+| Unreadable logs | One unreadable log no longer blocks other sessions. CC Pets retries before saving daily or monthly archives. |
+| Launch protection | Custom endpoints, local Codex models and Claude’s Bedrock, Vertex and Foundry modes skip checks meant for official endpoints. |
+| Reinstallation | Reinstalling preserves equivalent hooks, custom MCP settings and Codex desktop tool approvals. CC Pets validates the full TOML before writing. |
+| Package verification | Removing `.DS_Store` before signing keeps integrity checks from failing when npm omits the file. |
+| Stable updates | Prerelease builds now detect stable releases with the same or a higher version number. |
+| Narrow windows | A compact terminal button saves space in narrow windows. Long directory names keep as many complete trailing words as fit, such as `…payroll-preparation`. |
+| Panel layout | Usage labels no longer crowd the counts. Account rows, usage charts and the installed pets header collapse unused space. |
+
+## [2.6.0-beta.19] - 2026-12-16
+
+- Bring ByteMochi to life with layered breathing, independent gestures and a three-minute sleep timer.
+- Install the optional CC Pets Studio skill from **Pet → AI Studio** for each AI client you use.
+- Preview new pets, add animations and repair idle loops while preserving existing artwork and settings.
+
+## [2.6.0-beta.18] - 2026-12-09
+
+- Jump to the matching Rex session from bubbles, status cards and the session list. Turn on Remote Control in Rex Settings → General to select the tab as well.
+- Show one line per incoming Bridge message, deliver waiting messages in a single turn, and stop late Codex notices without a model call.
+- Reduce Bridge context use: the session identity is no longer repeated on every turn, and tool descriptions are shorter.
+
+## [2.6.0-beta.17] - 2026-12-04
+
+- Show concise Bridge arrival notices and deliver concurrent messages in inbox order. Claude Code terminals can display summaries through the bundled notice plugin.
+- Preserve Codex tab nicknames and status card navigation when a terminal reconnects.
+
+## [2.6.0-beta.16] - 2026-12-02
+
+- Resume a Codex conversation from another directory and click its status card to return to the terminal where you resumed it. The Bridge tab nickname follows the conversation.
+- Codex can now identify the active terminal when you switch conversations with `/resume`, `/new`, or `/fork`, even with multiple terminals open.
+- When two Claude Code or Antigravity CLI terminals open the same conversation, late background events from the previous terminal no longer take over the card or clear the active Bridge registration.
+
+## [2.6.0-beta.15] - 2026-11-30
+
+- The Multi-Account page now holds the hover panel’s per-account usage display modes and quota card order.
+- System Status now sits below Language and Window Appearance in Settings.
+
+## [2.6.0-beta.14] - 2026-11-29
+
+- Slack now uses the shared remote helper, `cc-pets-remote`. Ordinary npm upgrades reuse its signed binary and retain Keychain access. Moving to the helper may prompt once per existing token.
+- The foreground CLI sends token overrides over a private pipe after verifying the running helper. The helper uses the host’s selected language and reports storage failures as CLI errors.
+- Source installations keep the matching development helper beside the installed app, so rebuilding the checkout no longer interrupts an earlier installation.
+
+## [2.6.0-beta.12] - 2026-11-29
+
+- The universal app and CLI in npm packages use a pinned signing identity. On this version, macOS can still request Slack Keychain authorization when an update changes the executable’s code hash.
+- Slack retries credential reads in the background and explains how to retry a failed authorization in Remote Connections.
+- Settings account rows, the usage chart and the Installed Pets header collapse unused space when their descriptions are hidden.
+
+## [2.6.0-beta.11] - 2026-11-29
+
+- Open **Bridge** in the main window to view message activity, configure remote connections and manage Bridge settings.
+- Configure Slack under **Remote Connections**. Both tokens are stored in the macOS keychain, and settings are saved after the connection test succeeds. Users of the earlier beta must re-enter their Slack settings once.
+- Reinstalling preserves equivalent Codex, Claude Code and Antigravity CLI hooks in place, along with custom MCP fields. Codex configuration updates preserve desktop tool approvals and validate the complete TOML before writing.
+
 ## [2.5.0] - 2026-11-15
 
 ### Menu bar

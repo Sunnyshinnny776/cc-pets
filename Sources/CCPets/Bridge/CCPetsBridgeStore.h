@@ -14,6 +14,9 @@
 extern const NSUInteger CCBridgeMessageBodyLimit;
 extern const long long CCBridgeMessageTTL;
 extern const NSUInteger CCBridgePairLimitCount;
+extern NSString *const CCBridgeSlackProvider;
+extern NSString *const CCBridgeAntigravityProvider;
+extern NSString *const CCBridgeAntigravityAppProvider;
 
 #pragma mark - 开关与选项
 
@@ -48,13 +51,21 @@ NSString *CCBridgeSHA1Hex(NSString *text);
 NSString *CCBridgeSessionRef(NSString *sessionId);
 NSDictionary *CCBridgeReadSession(id sessionId);
 NSArray<NSDictionary *> *CCBridgeListSessions(void);
+NSNumber *CCBridgeSessionHostPID(NSDictionary *session);
 void CCBridgeRemoveSession(id sessionId);
+// Applies a paired terminal only to the current registration and in hook order.
+BOOL CCBridgeSetSessionTerminal(NSString *session, NSDictionary *terminal, NSTimeInterval eventAt, NSNumber *registration);
+// 身份说明每个会话只给一次；换了宿主进程要重新给，此前的上下文不一定还在。
+BOOL CCBridgeIdentityProvided(NSDictionary *record);
+void CCBridgeMarkIdentityProvided(NSString *session);
 void CCBridgeRemoveSessionIfOffline(id sessionId);
 NSString *CCBridgeNormalizeSessionName(id value);
 // 仅对标记为自动生成的名字去掉账号段；自定义名字及旧记录保持原名。
 NSString *CCBridgeSessionShortName(NSDictionary *session);
 // 中文界面下自动名称的动物别名；其他语言、自定义名称和旧记录返回空串。
 NSString *CCBridgeSessionAnimalAlias(NSDictionary *session);
+// 终端标签和会话列表共用的昵称，自动名称只显示动物名，手动名称保留完整内容。
+NSString *CCBridgeSessionNickname(NSDictionary *session);
 // 仅供展示，不可作为消息地址；原 name / ref 始终保持不变。
 NSString *CCBridgeSessionDisplayName(NSDictionary *session);
 // liveSessions 参数保留兼容；名字分配/改名在注册表锁内重新读取在线会话，避免使用过期快照。
@@ -75,8 +86,15 @@ NSArray<NSDictionary *> *CCBridgeListReceipts(void);
 NSString *CCBridgeCheckSendLimits(NSString *fromSession, NSString *toSession);
 // 写入目标信箱。返回 nil 表示成功；Bridge 已关闭或目标已离线时不写入，返回拒绝原因。
 NSString *CCBridgeEnqueueInbox(NSDictionary *message);
+NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *receiptPatch);
 // 认领并持有信箱锁：恢复上次未确认的 claimed；调用方必须在输出后 FinishInbox。
 NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId);
+// 按到达顺序取尽量多的消息（总量有上限，至少一条），不管提醒是否已排队。wait 为 NO 时锁繁忙返回空；
+// 为 YES 时拿不到锁会抛异常，所以返回空就表示信箱确实没有消息。
+NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait);
+// Antigravity：只取队首，且必须与提醒对应。
+NSArray<NSDictionary *> *CCBridgeClaimInboxHead(id sessionId, NSString *noticeID, NSString *wakeLine);
+NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *));
 // transport 非 nil 表示输出成功；nil 保留消息供重试。两种情况都会释放锁。
 void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSString *transport);
 NSUInteger CCBridgePendingCount(id sessionId);
@@ -121,9 +139,9 @@ NSArray<NSString *> *CCBridgeProcessArguments(pid_t pid);
 // CLI 进程的控制终端，如 "ttys003"；没有时返回 nil。
 NSString *CCBridgeProcessTty(pid_t pid);
 BOOL CCBridgeArgumentsMatchProvider(NSString *provider, NSArray<NSString *> *arguments);
-// 离 startPid 最近的 Claude / Codex 祖先进程：@{provider, pid}。CC_BRIDGE_AGENT=Codex:1234 可强制指定。
+// 离 startPid 最近的 Agent 祖先进程：@{provider, pid}。CC_BRIDGE_AGENT=Codex:1234 可强制指定。
 NSDictionary *CCBridgeFindAgentAncestor(pid_t startPid);
-// 有 pid 时以"进程还在且仍是同一种 CLI"为准（防 pid 复用）；没有 pid 的记录退回 6 小时活动窗口。
+// 有 pid 时检查进程与宿主类型。Claude/Codex 的旧记录没有 pid 时使用活动窗口。
 BOOL CCBridgeSessionLive(NSDictionary *session);
 // `codex queue` 能力探测：@{status: supported|unsupported|missing|unknown, executable, version}。
 NSDictionary *CCBridgeProbeCodexQueue(NSString *executable);

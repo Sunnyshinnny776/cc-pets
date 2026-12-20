@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "rows": 9,
+  "sha256": "0e387d5cc00a234af2816601966b607fb503c67fa8b7ed4615eeca542a3fc684",
+  "sampling": "smooth",
+  "profile": "byte-mochi-v1",
+  "behavior": {
+    "motion": "layered",
+    "breathing": {
+      "body": 3,
+      "chest": [0.60, 0.83],
+      "followers": [
+        {"layer": 1, "gain": 1, "delayMs": 65},
+        {"layer": 2, "gain": 1, "delayMs": 65},
+        {"layer": 4, "gain": 1, "delayMs": 0},
+        {"layer": 5, "gain": 1, "delayMs": 0}
+      ]
+    }
+  },
+  "idleLayers": {
+    "layout": "parts-v1",
+    "parts": [
+      {"motion": "swish", "anchor": [0.66, 0.83], "periodMs": 6800, "degrees": 10},
+      {"motion": "twitch", "anchor": [0.34, 0.30], "degrees": 5.5},
+      {"motion": "twitch", "anchor": [0.66, 0.30], "degrees": -5.5},
+      {"motion": "static", "anchor": [0.5, 0.5]},
+      {"motion": "blink", "anchor": [0.39, 0.43], "gaze": true},
+      {"motion": "blink", "anchor": [0.61, 0.43], "gaze": true}
+    ],
+    "sha256": "a3df9d5fa804b799149f2af0abb31ae1fbbff38d28c335740c1ff2e179fa24dc"
+  },
+  "clips": {
+    "sleep": {
+      "sha256": "6bd5672f3720d4758f83751b7aaa7c06bd770858e050911fb94af2a864ef8a4a",
+      "durationsMs": [
+        4750,
+        320,
+        3400
+      ]
+    },
+    "wake": {
+      "sha256": "416453cc1072e62c37dc0abaefb9e00c5bc680f2b5b3a790301c84dade8f0fe9",
+      "durationsMs": [
+        150,
+        180,
+        160,
+        380,
+        170,
+        180
+      ]
+    },
+    "stretch": {
+      "sha256": "7dc8c0260a3ea2932471ecb7f1b913d6a004350d60fb428937704b33f349c3c8",
+      "durationsMs": [
+        180,
+        240,
+        740,
+        240,
+        200,
+        180
+      ],
+      "weight": 4,
+      "cooldownSeconds": 26
+    },
+    "yawn": {
+      "sha256": "519cf6691c570a68674be0210e8e9521ce5b0fe7fc5c2a60da2b9ef5d1293c7a",
+      "durationsMs": [
+        180,
+        300,
+        700,
+        280,
+        200,
+        180
+      ],
+      "weight": 4,
+      "cooldownSeconds": 30
+    },
+    "chin-rest": {
+      "sha256": "c1c63107d4e18a857f188dfc147fdd5995a642261257de6b036bf417e4ff4107",
+      "durationsMs": [
+        150,
+        230,
+        850,
+        260,
+        170
+      ],
+      "weight": 3,
+      "cooldownSeconds": 25
+    },
+    "eye-rub": {
+      "sha256": "c0483c48830d10dd7623e26ad33453c5fd5c5c98cf3fc3afd3e1992417292c90",
+      "durationsMs": [
+        140,
+        280,
+        480,
+        240,
+        160
+      ],
+      "weight": 2,
+      "cooldownSeconds": 35
+    },
+    "blush": {
+      "sha256": "05592c7b22fe4c84af91a64d0fa4183cc5c8c87be9ec4ed596fddce4ed41d500",
+      "durationsMs": [
+        150,
+        240,
+        210,
+        540,
+        200,
+        170
+      ],
+      "weight": 2,
+      "cooldownSeconds": 35
+    }
+  },
+  "edgeTreatment": "dark-fur"
+}

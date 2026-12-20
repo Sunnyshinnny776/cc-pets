@@ -1,74 +1,46 @@
-# v2.5.0 发布状态
+# v2.6.0 发布准备
 
-2026-11-15 已从 `main` 正式发布 v2.5.0，发布结果见下方记录。发布范围包含 v2.4.0 之后合并的 PR #28、#29、#30、#31，以及发布准备 PR #32 和发布前的双语 README 补检修正。
+2026-12-20 在 `publish` 完成发布准备，版本材料及代码提交为 `a24cd0b`，尚未正式发布。准备前从 `94802fd` 快进 31 个提交至 `c0982495883d18d8ae9b2cea0732541a576cf7aa`，与当时的远端 `publish` 一致。以上一正式版 `v2.5.0` 为基线，核对 PR #34、#35、#37、#38 和预发布记录，版本从 `2.6.0-beta.19` 调整为 `2.6.0`。
 
-以下保留发布准备阶段的历史快照：当时在 `publish` 分支准备材料，本地 `publish` 从 `5b8958c` 快进到远程 `main` 的 `9280afd2949ddef4b33a59dd2ed468aa99a7f06e`，同步 29 个提交，无冲突；该准备阶段未操作本地 `main`。
-
-上一版状态已逐字节归档至 [v2.4.0 发布状态](release-status-v2.4.0.md)；更早记录见 [v2.3.0](release-status-v2.3.0.md)、[v2.2.1](release-status-v2.2.1.md) 和 [v2.2.0](release-status-v2.2.0.md)。历史状态是当时的证据，不代表本轮重新验证。
-
-## 正式发布与最终验证（2026-11-15）
-
-- 按维护者授权，发布前的双语 README 修正与验证记录直接提交并推送到 `main`，提交为 `d35f1ab20a3a474aff551cd3a12957bec3b6b16d`。PR #33 已撤回且未合并；本轮在 `publish` 新增的两个提交已撤回，远端与本地 `publish` 恢复为 `dd45d30`。
-- 在最终发布提交重新运行 `CC_PETS_STRICT=1 npm test`，全套通过，退出码 0，耗时 50.8 秒；独立 runner 的 PPID=1，真实事件流与 shim 污染检查通过。对应的 [main CI](https://github.com/Sunnyshinnny776/cc-pets/actions/runs/43728259675) 通过。
-- package、裸二进制、App 内二进制和两个 plist 版本字段均为 `2.5.0`，App 严格签名验证通过；实际解析再次得到预期的中英各三条更新要点，无截断或跨语言内容。海报右上角为 `v2.5.0`。
-- 已推送 annotated tag `v2.5.0`，指向上述发布提交；已发布 [CC Pets 2.5.0](https://github.com/Sunnyshinnny776/cc-pets/releases/tag/v2.5.0)，发布时间为 `2026-11-15T15:13:11Z`，为 Latest 正式版本，非 draft、非 prerelease。
-- 已核对远端 annotated tag 及目标提交，GitHub Release 正文、远端 tag 文件和本地 `docs/release-notes-v2.5.0.md` 逐字节一致。发布后记录直接更新至 `main`，正式 tag 保持指向已验证的发布提交。
-- 未执行 npm 发布或本机安装；未重新人工验收菜单栏交互、终端跳转、会话生命周期与 Bridge 恢复。
-
-## main 集成复验与发版补检（2026-11-15，发布前快照）
-
-- PR #32 已合并；本地 `main` 快进至 `c13a2ba651fc2a8b1beb547a1aaa6e57fa78df5a`，与远端一致。
-- 在该提交重新运行 `CC_PETS_STRICT=1 npm test`，全套通过，退出码 0；独立 runner 的 PPID=1，耗时 106.5 秒，真实事件流与 shim 污染检查通过。同一提交的 [main CI](https://github.com/Sunnyshinnny776/cc-pets/actions/runs/43727008797) 通过。
-- package、裸二进制、App 内二进制及两个 plist 版本字段均为 `2.5.0`；`codesign --verify --deep --strict` 通过。实际 Release Note 解析与预期的中英各三条要点完全一致，无截断或跨语言内容。
-- 检查了 72 个本地文档/图片链接；发布准备前的历史记录保持不变。与 v2.4.0 tag 相比，旧版中文 CHANGELOG 仅包含此前已提交的 Shadowrocket 名称修正。
-- 已目视确认海报右上角为 `v2.5.0`，`main`、`publish` 和已提交图片的 SHA-256 一致。
-- 补检发现双语 README 对应用菜单与菜单栏状态图标的描述混淆，并残留「主窗口 / main window」称呼；修正已在 `publish` 准备，待提交和集成。`git diff --check` 通过；本次补检未修改产品源码。
-- 正式 tag 和 GitHub Release 尚未创建；发布后还需更新双语 CONTRIBUTING 的当前正式版本与本文件。未执行 npm 发布或本机安装；未重新人工验收菜单栏交互、终端跳转、会话生命周期和 Bridge 恢复。
-
-## 交付范围
-
-- 菜单栏模式：仅桌宠（默认）、桌宠 + 菜单栏或仅菜单栏；面板查看在线会话、各账号额度和今日用量。图标跟随状态，待审批时可直接跳到对应终端，⌥ 点击仍打开面板；额度数字可独立关闭。
-- 会话展示与生命周期：状态卡按会话区分、悬停查看完整名称及目录，中文显示自动名称的动物别名；跟踪 Codex 桌面端持久化聊天、过滤临时任务、处理会话结束并避免尾随事件覆盖终态。
-- CC Bridge：逐次 `session_id` 调用者识别、保留非管理区配置、并发预留与限额、目录/glob/软链冲突识别、消息正文与离线会话清理、watcher 唤醒修复。
-
-仅菜单栏模式隐藏桌宠与浮层并跳过碎碎念，状态跟踪和系统通知继续运行。送达不表示已读或接受；队列超时回退信箱可能重复投递。`release_files` 的空 `paths` 数组不释放预留，省略该参数才释放全部。未收到结束事件时，Codex 桌面聊天可能保持在线直到应用退出。
+[上一版发布状态](release-status-v2.5.0.md)按原文归档。更早记录见 [v2.4.0](release-status-v2.4.0.md)、[v2.3.0](release-status-v2.3.0.md)、[v2.2.1](release-status-v2.2.1.md) 和 [v2.2.0](release-status-v2.2.0.md)。
 
 ## 发布材料
 
-`package.json`、双语 README、双语 CHANGELOG、[双语 Release Note](release-notes-v2.5.0.md) 与封面统一为 v2.5.0。CHANGELOG 保留空的 `Unreleased`，原有未发布条目整体归入 `2.5.0`，准备日期为 2026-11-15；若正式发布日期变化，由发布负责人调整。
+[双语 Release Note](release-notes-v2.6.0.md)、[中文更新记录](../CHANGELOG.zh-CN.md)、[英文更新记录](../CHANGELOG.md)及双语 README 的版本摘要按「新功能」和「bug 修复」组织。Release Note 逐项介绍 10 项功能并列出 22 条修复，包含测试版期间修正的问题。App 读取的三条要点覆盖宠物发现与制作、Antigravity、Slack 跨机协作。升级提示随对应功能列出。
 
-Release Note 使用准确的 `## English` / `## 简体中文` 标题，各三条不超过 50 字符的顶层要点；补充信息使用段落。CHANGELOG 链接指向 v2.5.0 tag，在创建 tag 前尚未生效。已逐字节核验 v2.4.0 及更早的 CHANGELOG、Release Note 和发布状态归档保持原文。
+保留原有 beta 和正式版本记录。`Unreleased` 已清空。CHANGELOG 日期暂用准备日，若实际发布日不同，发布负责人需在打 tag 前调整。Release Note 链接指向待创建的 `v2.6.0` tag。双语 CONTRIBUTING 仍记录已发布的 v2.5.0，待正式发布后更新。
 
-## 验证与交接进度（发布准备快照）
+## 本地验证
 
-下表为提交前快照。用户已授权本地提交、push `publish` 和创建面向 `main` 的 PR；实际提交号、远端同步和 PR 状态以 Git 历史及对应 PR 为准。PR 合并、正式 tag、GitHub Release 和 npm 发布仍需分别授权。
+| 检查 | 本轮结果 |
+| --- | --- |
+| 严格回归 | `CC_PETS_STRICT=1 npm test` 使用独立版 Node 22.23.3 和 npm 11.12.1 全套通过，退出码 0，最终回归耗时 118.7 秒，覆盖包含 Agy 和 Agy App 简称的版本。除本状态记录外，21 个待交付文件在测试前后的 SHA-256 均一致。独立 runner 的 PPID 为 1，Bridge、配置保留、真实事件流及 shim 隔离检查通过。 |
+| 环境差异 | 首次使用 Homebrew Node 25.9.0 运行时，Bridge 测试将 Node 复制为模拟 Antigravity 后端，副本找不到相对路径下的 `libnode.141.dylib`，在 `tests/bridge-harness.mjs` 退出。只为重跑切换 Node，未修改测试或产品源码。该 Homebrew 环境仍有此限制。 |
+| Slack 辅助程序 | `zsh tests/remote-helper-upgrade.zsh` 通过。使用临时钥匙串和模拟 Slack 响应，验证两个宿主复用授权、替换辅助程序时拒绝访问及凭据清理。 |
+| 版本及签名 | package、裸二进制、App 内二进制、两个 plist 版本字段均为 2.6.0。裸二进制与本地 App 严格签名验证通过。Studio 命令与随包 Skill 均为 1.0.0。 |
+| 版本说明与本地化 | `ReleaseNoteHighlightsForLanguage` 实际解析英文 42、39、46 字符，中文 28、28、27 字符，均无截断。精确标题检查和 `node tests/check-l10n.mjs` 通过。 |
+| 桌宠工作室 | 在隔离目录中渲染实际 AppKit 页面，核对 720、520 和 519 pt 内容区。中英文三个标签始终同排，指引单行完整显示。520 pt 窗口内容区扣除边距和常驻滚动条后可用 447 pt，英文指引占 429 pt，中文占 395 pt。 |
+| 会话列表 | 在隔离环境中用模拟会话渲染中英文 AppKit 页面。520、639、640、720、1120 pt 下核对五个表头、会话昵称、长目录名提示、动作下方的时间和终端跳转目标。另测空列表与常驻滚动条，验证长目录名按可用宽度显示为 `…payroll-preparation`、`…preparation` 或完整名称，副行不重复显示客户端名。工作目录取上报路径的最后一段，不推断 Git 分支或仓库根目录。 |
+| 封面 | [封面](images/cover.png)已目视确认 v2.6.0，尺寸 2560×1280，仅版本数字区域 247 个像素变化。 |
+| 文档与历史 | 已核对 75 个本地链接、4 个待创建 tag 的目标路径、双语章节、修复清单和历史文件。旧版状态及 beta.19 起的既有 CHANGELOG 历史逐字节不变。 |
+
+未在运行中的 App 内人工验收完整双语交互、真实 Slack 跨机收发与附件、Antigravity Sidecar、Rex 标签跳转、真实会话终端跳转或实际宠物制作。未安装到用户环境，未构建正式签名的 npm 发布包。本轮日志及辅助校验文件位于本地忽略目录 `.build/release-prep-v2.6.0/`。
+
+## 界面截图
+
+[会话列表](images/main-menu-sessions.png)和[桌宠工作室](images/main-menu-pet-studio.png)使用隔离环境中的 AppKit 页面和示例数据。
+
+## 交接
+
+以下记录截至推送前。推送和 PR 创建已获授权，实际结果以远端分支及 PR 记录为准。
 
 | 阶段 | 本轮状态 |
 | --- | --- |
-| 本地同步 | 已快进到 `origin/main` 的 `9280afd`；本地仍为 `publish` |
-| 版本与发布材料 | v2.5.0 已准备；尚未提交 |
-| `CC_PETS_STRICT=1 npm test` | 2026-11-15 全套通过，退出码 0，耗时 105.3 秒；独立 runner 的 PPID=1；真实事件流与 shim 污染检查通过 |
-| Release Note 实际解析 | 调用 `ReleaseNoteHighlightsForLanguage`，中英各三条、无截断；长度分别为 43/50/47 和 12/16/23；精确语言标题检查通过 |
-| 二进制、App 版本与签名 | package、裸二进制、App 内二进制及两个 plist 版本字段均为 2.5.0；`codesign --verify --deep --strict` 通过 |
-| 文档链接、历史保留与 diff 检查 | 56 个本地文档/图片链接存在；目标 tag URL 版本一致；全部原有 CHANGELOG 内容和历史发布文件逐字节保留；`git diff --check` 通过 |
-| 封面 | 2560×1280，仅版本数字区域的 340 个像素变化，区域外逐像素一致；已目视核验 v2.5.0 |
-| 本地提交 | 提交前尚未执行；用户已授权 |
-| push | 提交前尚未执行；用户已授权推送 `publish` |
-| PR 创建 | 提交前尚未执行；用户已授权创建面向 `main` 的 PR |
-| PR 合并 | 本轮未执行，仍需单独授权 |
-| v2.5.0 材料的 `main` 集成及复验 | 本轮未执行，由 `main` 负责人按授权完成 |
-| v2.5.0 正式 tag / GitHub Release | 本轮未执行 |
-| v2.5.0 npm 发布 | 本轮未执行，按既有负责人分工协调 |
-| 本机安装 | 本轮未执行 |
-
-本轮仅编辑发布材料，未修改产品源码、扩展或测试。未重新人工验收菜单栏显示模式、审批终端跳转、真实 Codex 桌面会话生命周期、Bridge 跨宿主调用与消息恢复、VPN 实网或双语完整交互。现有 README 截图沿用原图，未新增菜单栏截图；自动回归不替代上述人工验收。
-
-本轮校验脚本与日志保留在本地忽略目录 `.build/release-prep-v2.5.0/`；本地 agent 规则不纳入交付。
-
-## 升级与发布交接
-
-升级后运行 `cc-pets install` 刷新 App 和集成；重启正在运行的 Codex 会话，并在 `/hooks` 中信任更新后的 Hooks。重新连接 CC Bridge MCP，加载包含 `session_id` 的工具定义。终端扩展按设置页提示安装或更新。
-
-v2.5.0 已按维护者授权从 `main` 发布，Release Note 在创建 tag 前已提交；发布后的文档记录也按本轮授权直接提交至 `main`。npm 发布仍由既有负责人协调，本轮未执行。
-
-正式发布已使用 `gh release create v2.5.0 --notes-file docs/release-notes-v2.5.0.md`；已核验 tag 内文件与 GitHub Release 正文一致，未使用 GitHub 自动生成正文。
+| 本地提交 | `a24cd0b` 已包含版本专用 Release Note 和全部 22 个已验证文件 |
+| push 到 publish | 未执行 |
+| PR 创建 | 未执行 |
+| PR 合并 | 未执行 |
+| main 集成与复验 | 未执行，由 main 负责人按授权完成 |
+| 正式 tag | 未创建 |
+| GitHub Release | 未发布，须使用 tag 中的双语 Release Note 原文 |
+| npm 发布 | 未执行，由 npm 发布负责人另行协调 |

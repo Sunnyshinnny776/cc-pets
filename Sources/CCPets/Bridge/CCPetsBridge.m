@@ -116,10 +116,9 @@ static NSDictionary *ReadJSONObject(NSString *path) {
     return [object isKindOfClass:NSDictionary.class] ? object : nil;
 }
 
-// 只有 JSON 里明确写着 false 才算关；0、缺省、其他类型都按开处理。
-static BOOL IsJSONFalse(id value) {
+static BOOL IsJSONBoolean(id value, BOOL expected) {
     return [value isKindOfClass:NSNumber.class] &&
-        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() && ![value boolValue];
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() && [value boolValue] == expected;
 }
 
 NSDictionary *CCBridgeNormalizeOptions(NSDictionary *raw) {
@@ -127,9 +126,12 @@ NSDictionary *CCBridgeNormalizeOptions(NSDictionary *raw) {
     return @{
         @"codexApprove": KnownTools(raw[@"codexApprove"]),
         @"claudeAllow": KnownTools(raw[@"claudeAllow"]),
+        @"antigravityAllow": KnownTools(raw[@"antigravityAllow"]),
+        @"antigravityApp": IsJSONBoolean(raw[@"antigravityApp"], YES) ? @YES : @NO,
+        @"tabTitle": IsJSONBoolean(raw[@"tabTitle"], YES) ? @YES : @NO,
         // 必须是 @YES / @NO（CFBoolean）：写回开关文件时要落成 JSON 的 true / false，而不是 1 / 0。
-        @"wake": IsJSONFalse(raw[@"wake"]) ? @NO : @YES,
-        @"editGuard": IsJSONFalse(raw[@"editGuard"]) ? @NO : @YES
+        @"wake": IsJSONBoolean(raw[@"wake"], NO) ? @NO : @YES,
+        @"editGuard": IsJSONBoolean(raw[@"editGuard"], NO) ? @NO : @YES
     };
 }
 
@@ -176,6 +178,11 @@ NSDictionary<NSString *, NSDictionary *> *CCBridgeSessions(void) {
             @"ref": BridgeSafeString(record[@"ref"], 6),
             @"provider": BridgeSafeString(record[@"provider"], 16)
         } mutableCopy];
+        if ([entry[@"provider"] isEqual:CCBridgeSlackProvider]) {
+            entry[@"session"] = session;
+            NSNumber *pid = CCBridgeSessionHostPID(record);
+            if (pid) entry[@"hostPid"] = pid;
+        }
         NSString *nameSource = [record[@"nameSource"] isKindOfClass:NSString.class] ? record[@"nameSource"] : nil;
         if ([nameSource isEqualToString:@"generated"] || [nameSource isEqualToString:@"custom"]) {
             entry[@"nameSource"] = nameSource;
@@ -184,9 +191,23 @@ NSDictionary<NSString *, NSDictionary *> *CCBridgeSessions(void) {
         if (profileID.length > 0) entry[@"profileId"] = profileID;
         NSString *tty = BridgeSafeString(record[@"tty"], 32);
         if (tty.length > 0) entry[@"tty"] = tty;
+        // 工作台在事件缺少目录时使用此值，并统一通过 SanitizedWorkingDirectory 校验。
+        NSString *cwd = [record[@"cwd"] isKindOfClass:NSString.class] ? record[@"cwd"] : nil;
+        if (cwd.isAbsolutePath && cwd.length <= 1024) entry[@"cwd"] = cwd;
         sessions[session] = entry;
     }
     return sessions;
+}
+
+static NSDictionary *DeliveryIdentity(NSDictionary *party) {
+    NSString *name = [party[@"name"] isKindOfClass:NSString.class] ? party[@"name"] : @"";
+    BOOL remote = [party[@"provider"] isEqual:CCBridgeSlackProvider];
+    NSArray<NSString *> *parts = remote ? [name componentsSeparatedByString:@"/"] : nil;
+    NSString *displayName = parts.count == 2
+        ? [NSString stringWithFormat:@"%@/%@", BridgeSafeString(parts[0], 40), BridgeSafeString(parts[1], 40)]
+        : BridgeSafeString(name, 40);
+    return @{@"session": BridgeSafeString(party[@"session"], 128), @"name": displayName,
+        @"nameSource": BridgeSafeString(party[@"nameSource"], 16), @"remote": @(remote)};
 }
 
 NSArray<NSDictionary *> *CCBridgeRecentDeliveries(NSTimeInterval since, NSUInteger limit) {
@@ -202,19 +223,21 @@ NSArray<NSDictionary *> *CCBridgeRecentDeliveries(NSTimeInterval since, NSUInteg
         if (![stamp isKindOfClass:NSNumber.class]) continue;
         NSTimeInterval at = [stamp doubleValue] / 1000.0;
         if (at < since) continue;
-        NSString *fromName = BridgeSafeString(from[@"name"], 40);
-        NSString *toName = BridgeSafeString(to[@"name"], 40);
-        NSString *toSession = BridgeSafeString(to[@"session"], 128);
+        NSDictionary *fromIdentity = DeliveryIdentity(from);
+        NSDictionary *toIdentity = DeliveryIdentity(to);
+        NSString *fromName = fromIdentity[@"name"], *toName = toIdentity[@"name"];
+        NSString *toSession = toIdentity[@"session"];
         if (fromName.length == 0 || toName.length == 0 || toSession.length == 0) continue;
         // 只取元数据：receipt[@"body"] 不进入返回值。
         [deliveries addObject:@{
             @"id": BridgeSafeString(receipt[@"id"], 64),
             @"from": fromName,
             @"to": toName,
-            @"fromIdentity": @{@"name": fromName, @"nameSource": BridgeSafeString(from[@"nameSource"], 16)},
-            @"toIdentity": @{@"name": toName, @"nameSource": BridgeSafeString(to[@"nameSource"], 16)},
+            @"fromIdentity": fromIdentity,
+            @"toIdentity": toIdentity,
+            @"terminalIdentity": [toIdentity[@"remote"] boolValue] ? fromIdentity : toIdentity,
             @"toSession": toSession,
-            @"fromSession": BridgeSafeString(from[@"session"], 128),
+            @"fromSession": fromIdentity[@"session"],
             @"at": @(at)
         }];
     }

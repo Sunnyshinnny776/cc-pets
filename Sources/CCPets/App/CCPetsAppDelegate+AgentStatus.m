@@ -206,7 +206,7 @@
     if (![state isEqualToString:@"completed"] && ![state isEqualToString:@"failed"]) return NO;
     NSString *event = [record[@"event"] isKindOfClass:NSString.class] ? record[@"event"] : @"";
     return [event isEqualToString:@"SubagentStop"] || [event isEqualToString:@"PostToolUse"] ||
-        [event isEqualToString:@"TaskCompleted"];
+        [event isEqualToString:@"TaskCompleted"] || [event isEqualToString:@"ApprovalResolved"];
 }
 // 标题优先显示账号名；身份比较使用 profileId 和会话身份，不按显示名合并终端。
 - (NSString *)statusPresentationNameForRecord:(NSDictionary *)record {
@@ -300,12 +300,8 @@
     if (!self.providerActivityAt) self.providerActivityAt = [NSMutableDictionary dictionary];
     self.providerActivityAt[provider] = @(self.lastStatusTimestamp);
     [self updateQuotaLiveState];
-    // 额外 Home 没有共用默认配置的文件监听；Hook 事件是最准确的变更信号。按 15 秒合并，
-    // 既让隐藏卡片及时更新，也避免工具密集执行时反复全量聚合。
-    if ([record[@"profileId"] isKindOfClass:NSString.class] &&
-        self.lastStatusTimestamp - self.lastUsageRefreshAt >= 15.0) {
-        [self refreshUsage:nil];
-    }
+    if ([record[@"profileId"] isKindOfClass:NSString.class])
+        [self.usageMonitor refreshAfterActivityForProfile:record[@"profileId"]];
     if (self.hasAgentStatus && [identity isEqualToString:self.lastStatusIdentity] &&
         [self isTrailingRecord:record afterState:self.lastStatusState]) return;
 
@@ -376,8 +372,12 @@
     NSString *tool = [record[@"tool"] isKindOfClass:NSString.class] ? record[@"tool"] : @"";
     NSString *animationEvent = [state isEqualToString:@"auto_review"]
         ? @"AutoReviewRequest" : event;
-    [self.petView handleAgentEvent:animationEvent tool:tool
-        failed:[record[@"failed"] boolValue]];
+    if ([event isEqual:@"ApprovalResolved"]) {
+        if ([state isEqual:@"idle"]) [self.petView resetAgentToIdle];
+        else [self.petView handleAgentEvent:@"UserPromptSubmit" tool:@"" failed:NO];
+    } else {
+        [self.petView handleAgentEvent:animationEvent tool:tool failed:[record[@"failed"] boolValue]];
+    }
     [self showAgentStatusForRecord:record notify:shouldNotify];
     // 说话是事件流的新消费者，不改变事件生产。冷启动重放已被 processAgentEventData
     // 的 recentOnly + 5 秒 cutoff 挡住，再加上预算制和冷却，最坏也只多说一句。
@@ -451,6 +451,7 @@
 // 桌面会话按应用实例判断；未经过包装器的终端退回活跃度宽限。
 // 只能用精确的账号 + tty 判断某个包装器是否已退出，不能用整个 provider 排除其他会话。
 - (BOOL)isAgentSessionRecordLive:(NSDictionary *)record {
+    if ([self.lifecycleLiveRecords containsObject:record]) return YES;
     if ([record[@"event"] isEqual:@"SessionEnd"]) return NO;
     NSDictionary *terminal = [record[@"terminal"] isKindOfClass:NSDictionary.class]
         ? record[@"terminal"] : nil;
@@ -463,12 +464,16 @@
         }
         return CodexDesktopFocusTargetIsLive(terminal, [record[@"timestamp"] doubleValue]);
     }
+    // Antigravity App 没有 pid 文件：App 退出即下线，在运行时按 Bridge 会话或活跃度判断。
+    if ([record[@"provider"] isEqual:CCBridgeAntigravityAppProvider] && !AntigravityDesktopApplicationIsRunning()) return NO;
     NSString *onlineKey = [self onlineAgentSessionKeyForRecord:record];
     if (onlineKey.length > 0 && [self.liveAgentSessionKeys containsObject:onlineKey]) return YES;
     // 老版本包装脚本的 pid 文件不带账号，只能按 provider + tty 认领。
     NSString *unscopedKey = OnlineAgentSessionKey(record[@"provider"], nil, terminal[@"tty"]);
     if (unscopedKey.length > 0 && [self.liveAgentSessionKeys containsObject:unscopedKey]) return YES;
     if ([self.managedAgentSessionKeys containsObject:[self statusIdentityForRecord:record]]) return NO;
+    if (IsAntigravitySessionRecord(record) && CCBridgeEnabled() &&
+        CCBridgeSessionLive(CCBridgeReadSession(record[@"session"]))) return YES;
     return NSDate.date.timeIntervalSince1970 - [record[@"timestamp"] doubleValue]
         < AgentStatusInactivityInterval;
 }
@@ -477,6 +482,8 @@
         if (![self isAgentSessionRecordLive:self.agentSessionRecords[key]]) {
             [self.agentSessionRecords removeObjectForKey:key];
             [self notePetCardChanged];
+        } else {
+            [self.lifecycleLiveRecords addObject:self.agentSessionRecords[key]];
         }
     }
 }
@@ -548,7 +555,7 @@
 // 才不会打架。判据是"该会话的最后一条事件是审批"——审批一旦被处理，后续事件会
 // 把这条记录顶掉，会话自然退出这个集合，不需要额外的解除信号。
 - (NSArray<NSDictionary *> *)pendingApprovalSessionRecords {
-    [self pruneOfflineAgentSessionRecords];
+    if (!self.lifecycleLiveRecords) [self pruneOfflineAgentSessionRecords];
     NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
     for (NSDictionary *record in self.agentSessionRecords.allValues) {
         if ([self isApprovalSessionRecord:record]) [pending addObject:record];
@@ -571,7 +578,7 @@
         [self.stallNotifiedSessionKeys removeAllObjects];
         return;
     }
-    [self pruneOfflineAgentSessionRecords];
+    if (!self.lifecycleLiveRecords) [self pruneOfflineAgentSessionRecords];
     if (!self.stallNotifiedSessionKeys) self.stallNotifiedSessionKeys = [NSMutableSet set];
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     BOOL shouldNotify = [NSUserDefaults.standardUserDefaults boolForKey:NotificationStallKey];
@@ -640,6 +647,18 @@
         6 + NSMinY(icon) - 4,
         PetApprovalBadgeSize, PetApprovalBadgeSize);
 }
+- (void)refreshApprovalBadgeIfChanged {
+    CCPetsApprovalBadgeView *badge = (CCPetsApprovalBadgeView *)self.approvalBadgeView;
+    if (!badge) return;
+    NSUInteger count = 0;
+    for (NSDictionary *record in self.agentSessionRecords.allValues) {
+        if ([self isApprovalSessionRecord:record]) count++;
+    }
+    if (badge.count == count) return;
+    badge.count = count;
+    [self layoutApprovalBadge];
+    [self notePetCardChanged];
+}
 - (void)refreshApprovalBadge {
     // 收起状态卡（hideAgentStatus）也走这里，名片要跟着回到待机，放在角标判空之前。
     [self notePetCardChanged];
@@ -672,6 +691,7 @@
     if ([lower containsString:@"ghostty"]) return @"Ghostty";
     if ([lower containsString:@"warp"]) return @"Warp";
     if ([lower containsString:@"wezterm"]) return @"WezTerm";
+    if ([lower isEqualToString:@"rex"]) return @"Rex";
     if (program.length > 0) return program;
     NSString *bundleID = SanitizedShortString(target[@"bundleID"], 128);
     return bundleID.length > 0 ? bundleID : @"Terminal";
@@ -679,8 +699,7 @@
 - (void)focusAgentSessionRecord:(NSMenuItem *)sender {
     NSDictionary *record = [sender.representedObject isKindOfClass:NSDictionary.class]
         ? sender.representedObject : nil;
-    NSDictionary *target = [record[@"terminal"] isKindOfClass:NSDictionary.class]
-        ? record[@"terminal"] : nil;
+    NSDictionary *target = [self focusTargetForRecord:record];
     if (target.count > 0) ActivateTerminalFocusTarget(target);
 }
 - (void)showAgentSessionsMenu:(NSButton *)sender {
@@ -749,8 +768,12 @@
 }
 - (BOOL)focusLatestAgentTerminal {
     // 只有 Hook 状态气泡上的透明按钮会调用这里；桌宠本体继续负责原有互动。
-    if (!self.hasAgentStatus || self.lastTerminalFocusTarget.count == 0) return NO;
-    return ActivateTerminalFocusTarget(self.lastTerminalFocusTarget);
+    if (!self.hasAgentStatus) return NO;
+    NSDictionary *target = [self focusTargetForRecord:self.lastStatusRecord];
+    if (!target.count && !self.lastTerminalFocusTarget[@"clientPid"] && !self.lastTerminalFocusTarget[@"bridgeTitleToken"]) {
+        target = self.lastTerminalFocusTarget;
+    }
+    return target.count && ActivateTerminalFocusTarget(target);
 }
 - (void)focusLatestAgentTerminal:(id)sender {
     [self focusLatestAgentTerminal];

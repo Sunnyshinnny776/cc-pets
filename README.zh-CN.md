@@ -1,24 +1,32 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.5.0：菜单栏模式、会话展示与 CC Bridge 可靠性改进">
+  <img src="docs/images/cover.png" alt="CC Pets v2.6.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
 </p>
 
 # CC Pets
 
 [English](./README.md) | 简体中文
 
-一个不依赖 Codex/Claude 桌面端的 macOS 原生桌宠。直接启动桌面端，或启动 Codex CLI / Claude Code CLI 时自动出现，
-并通过 Codex App Server 官方接口与 Claude Code 官方 status line 数据读取 5 小时额度、周额度和周重置时间。
+一个支持 Codex、Claude Code 和 Antigravity（CLI 和 App）的 macOS 原生桌宠。可以独立启动，也会随已接入的 CLI 启动，
+显示会话状态、额度和本地 Token 用量。
 
-## v2.5.0 新功能
+## v2.6.0
 
-- **菜单栏模式**：保留桌宠、同时显示菜单栏或仅用菜单栏；查看会话与额度，
-  有待审批会话时可直接跳到对应终端。
-- **会话更清楚**：状态卡按会话区分，跟踪 Codex 桌面端的持久化聊天，
-  会话结束时清理状态，不误播完成动画。
-- **CC Bridge 可靠性**：逐次识别共享宿主上的调用者，改进并发文件预留和消息清理，
-  保留配置中不属于 Bridge 的内容。
+### 新功能
 
-完整改动见 [更新记录](./CHANGELOG.zh-CN.md) 和 [Release Note](./docs/release-notes-v2.5.0.md)。
+- **挑一只宠物，或自己做一只**。高清 ByteMochi 会眨眼、四处张望，闲久了还会打盹。
+  在「宠物」页预览 PetDex 社区宠物，或用「桌宠工作室」给自己的桌宠补动作。
+- **接入 Antigravity**。查看 CLI 和 App 的会话状态，分别统计 Token 用量，按账号查看 Gemini 订阅额度。
+- **跨 Mac 协作**。在「桥接 → 远程连接」配置 Slack 后，可以发现其他 Mac 上的在线会话，
+  互发消息和附件，在原线程里继续讨论。
+- **跳回 Rex**。点击状态卡回到本机会话，开启 Rex 的 Remote Control 后还可选中对应标签页。
+
+### bug 修复
+
+- 修复切换动画时偶发的闪退。
+- 修复处理低额度提醒时的闪退。
+- 修复 Codex 恢复会话后状态卡跳错终端的问题。
+
+详见[版本说明与升级提示](./docs/release-notes-v2.6.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 界面预览
 
@@ -30,9 +38,9 @@
 
 - App 与 CLI 支持英语和简体中文，界面语言可即时切换
 - macOS 26 及以上可在经典与原生 Liquid Glass 两种面板主题之间切换
-- 随 Codex CLI 或 Claude Code CLI 自动启动，无需打开对应桌面版
-- 多个 Codex/Claude CLI 共用一个桌宠，最后一个托管 CLI 退出且 Codex 桌面端未运行时，桌宠自动关闭
-- 鼠标悬停口袋时展开额度详情面板，用两张卡分别显示 Codex、Claude 的剩余 5 小时额度、周额度和精确到秒的周重置时间
+- 随 Codex、Claude Code 或 Antigravity CLI 自动启动，无需打开对应桌面版
+- 多个支持的 CLI 会话共用一个桌宠。最后一个经 CC Pets 启动的 CLI 退出后，Codex 和 Antigravity 桌面端都未运行时，桌宠自动关闭
+- 鼠标悬停口袋时展开额度详情面板，显示 Codex、Claude 和 Antigravity 的 5 小时额度、周额度与重置时间
 - reset 时间自动转换为 Mac 当前系统时区，例如 `Jul 22 3pm America/Los_Angeles` 在上海时区显示为 `7/23 06:00:00`
 - 支持待机、左右拖动、身体两侧感应、头部/脚部悬停和点击反馈动画
 - 待机呼吸、随机小动作（11 行素材会转头看鼠标）、拖动时的水平滞后与落脚回弹
@@ -62,6 +70,7 @@
 cc-pets open               # 上次看的页面
 cc-pets open overview
 cc-pets open sessions
+cc-pets open bridge
 cc-pets open usage
 cc-pets open accounts
 cc-pets open general       # 还有 pet、accounts、alerts、diagnostics
@@ -72,21 +81,22 @@ cc-pets open general       # 还有 pet、accounts、alerts、diagnostics
 <img src="docs/images/main-menu-usage.png" width="48%" alt="主菜单用量页：按模型堆叠的近 30 天每日用量图和模型明细表">
 </p>
 
-- **侧边栏**：顶部是会动的当前宠物和它的状态，下面分两组：**工作台**（概览、会话、用量、宠物、多账号）
+- **侧边栏**：顶部是会动的当前宠物和它的状态，下面分两组：**工作台**（概览、会话、桥接、用量、宠物、多账号）
   和**通用**（提醒、设置）。诊断放在最底下，有问题要处理时带角标。
 - **概览**：宠物和它此刻在做什么，今日总用量和输入、输出、缓存输入、请求数，诊断发现问题时的提醒，
   以及 Claude / Codex 的简洁账号卡片：订阅模式展示 5 小时和本周的剩余额度环、重置时间与本周节奏；API 模式展示本月调用、Token 总量，并补充日均调用及输入/输出 Token。数据与悬停面板同源。每个已登记账号独立显示一张卡片，两列排列；「查看诊断」位于名称后，仅在该账号确实有诊断问题时出现。暂未采集到额度不视为配置异常。
-- **会话**：此刻在线的 Agent 会话（等审批的置顶，每行可「跳到终端」），以及 CC Bridge 的
-  消息往来：卡在信箱里待投递的、最近送达的。仅显示消息交互，无消息正文。
-- **用量**：本机 Claude Code / Codex 最近 7、30、90 天的 Token 用量。顶部和概览同一套五格：总用量
+- **会话**显示本机在线会话，等待审批的置顶。会话列显示「Codex · 昵称」等短名，悬停可查看完整会话名。Antigravity CLI 和 App 在列表中分别显示为 `Agy` 和 `Agy App`。
+  「工作目录」显示会话上报的当前目录名，过长时优先保留末尾完整词组，悬停可看全名。「执行动作」下方显示最近活动时间。
+  在「操作」列点击「跳到终端」可回到对应会话，窄窗口显示终端图标。
+- **桥接**：查看消息动态、配置 Slack 远程连接、调整会话行为、免审批和消息提醒。
+- **用量**统计本机 Claude Code、Codex、Antigravity CLI 和 Antigravity App 最近 7、30、90 天的 Token 用量。「全部」包含所有来源，Antigravity CLI 和 App 各有独立筛选。顶部和概览同一套五格：总用量
   （输入 + 缓存写 + 输出 + 缓存输入 + 后台用量）、输入、输出、缓存输入（附命中率）、请求数。本机 Codex SQLite 日志补充的后台用量仅计入总量，不推算 Token 明细。每日柱状图按模型分色堆叠，
   颜色固定跟着模型走，可以在这五项之间切换；点图例或表格里的模型只看它，鼠标移到柱子上看当天各模型的数值。
   数据全部来自本机会话日志，不会发送到任何地方；按日归档让 Claude Code 清理旧转录之后，历史仍然留得住。
-- **多账号**：添加 Claude / Codex Home，查看账号的目录与集成状态，并通过“管理”菜单修复、重命名、重新定位或移除自定义 Home 的集成。
-- **宠物 / 提醒 / 设置**：桌宠的全部设置拆成三页（宠物：选宠物、确认删除未选中的自定义宠物、大小、碎碎念、点击互动、导入 Codex 素材；提醒：系统通知、桌面状态卡和系统状态；
-  设置：语言、显示位置、面板外观和素材目录），另有更细的项（比如连击阈值、可以连续调节的玻璃压暗，菜单里仍是四档）。
-  右键菜单只留最常用的几项：管理桌宠、宠物大小、显示消息气泡、用量展示模式、面板主题和 CC Bridge，其余都到这里改。改动会立刻作用到桌面上的宠物，在菜单里改的也会同步显示在这里。
-  会改写 Claude Code / Codex 配置的选项（启用 CC Bridge、免审批）仍只在右键菜单里。
+- **多账号**可添加 Claude、Codex 或 Antigravity CLI Home，查看目录与集成状态，并通过「管理」菜单修复、重命名、重新定位或移除自定义 Home 的集成。「悬停面板显示」可调整各账号的用量展示模式和额度卡片顺序。
+- **宠物 / 提醒 / 设置**：桌宠设置按用途分组（宠物：选宠物、确认删除未选中的自定义宠物、大小、碎碎念、点击互动、导入 Codex 素材；提醒：系统通知、桌面状态卡；
+  设置：语言、窗口外观、系统状态、显示位置、面板外观和素材目录），另有更细的项（比如连击阈值、可以连续调节的玻璃压暗，菜单里仍是四档）。
+  右键菜单只留最常用的几项：管理桌宠、宠物大小、显示消息气泡、用量展示模式和面板主题，其余都到这里改。改动会立刻作用到桌面上的宠物，在菜单里改的也会同步显示在这里。
 - **诊断**：和 `cc-pets doctor` 同一套检查，要处理的问题置顶，每条带所属模块、修复命令和「复制命令」；
   正常项折叠成一行。还有「重新检查」和「复制报告」（路径显示为 `~`，可以直接贴进 issue）。
   已登记账号的 Hooks 和 Claude status line 问题可点「自动修复」或「全部修复」，修复前备份配置及相关脚本，完成后自动重新检查。备份路径显示在页面上，其中 `manifest.json` 记录原文件路径、权限及备份文件；修复失败时显示原因，其他问题仍需复制命令执行。普通 `cc-pets doctor` 仍然只读。PATH 顺序那一项在这里只提示去终端运行 `cc-pets doctor`：
@@ -108,7 +118,7 @@ cc-pets open general       # 还有 pet、accounts、alerts、diagnostics
   出现「更新到 x.y.z…」。趋势、Token 明细和系统状态仍在悬停面板和主菜单里。点面板外或按 Esc 关闭。
 - **有会话等待审批时**，左键改为直接跳到那个会话的终端（会话列表里排第一的那个，处理完再点就是下一个）。
   按住 ⌥ 点击仍然打开面板；取不到该会话的终端时也照常打开面板。
-- **右键**（或按住 Control 点击）打开和右键桌宠相同的菜单，CC Bridge 开关和**退出**都在里面。
+- **右键**（或按住 Control 点击）打开和右键桌宠相同的菜单，**主菜单**和**退出**都在里面。
 - 图标是一个带 `>_` 提示符的描边终端窗口，颜色与状态卡同步：待机为菜单栏原色，Agent 工作中为蓝色，
   任务完成为绿色，失败为红色。等待审批是唯一需要你动手的状态，显示为橙色 `•••`。
   状态卡回落待机（约 1 分钟没有新事件）时恢复菜单栏原色，因此隐藏桌宠时也能看到 Hook 动态。
@@ -161,8 +171,13 @@ Claude Code Hook 会合并到 `~/.claude/settings.json`，现有的 `env`、`mod
 以及其他 Hooks 都会保留。额度采集块会注入现有 status line 脚本，但配置中的 `command`
 仍保持原脚本路径，Claude Code 可以继续查找和修改该脚本；脚本输入会同时提供给原状态栏
 和桌宠，原有输出不变。
-通过 npm 安装或升级时会自动重新构建应用、安装或更新两套 Hooks，并配置 shell 集成；如果旧版桌宠正在运行，
+通过 npm 安装或升级时会校验发布者预签名的应用和 CLI、安装或更新两套 Hooks，并配置 shell 集成；如果旧版桌宠正在运行，
 安装器会自动重启桌宠，使新版本生效。`cc-pets install` 用于手动修复或重新初始化。
+
+Antigravity CLI 通过 Gemini 全局 Hooks 接入状态卡、审批提醒、卡住提醒、主菜单与菜单栏展示和系统通知，和 Claude / Codex 一致。
+Antigravity App 的对话共用同一份 Hooks，以「Antigravity App」显示，点状态卡回到 App。审批状态只对 CLI 可用。
+运行 `agy` 保留原生终端界面，也可以显式运行 `agy-with-pet`。`cc-pets doctor` 检查启动入口、Hooks 和 Bridge MCP，
+`cc-pets paths` 列出配置文件的位置。
 
 通过 `codex-with-pet` / `claude-with-pet` 启动时，包装脚本会在 Agent 启动前记录终端身份，
 这是最精确的来源。直接运行 `codex` / `claude`、或终端窗口早于 shim 安装就已打开的会话，
@@ -175,8 +190,9 @@ Codex 桌面端的持久化聊天也会出现在会话列表并计入在线数�
 
 所有 Hook 状态卡都可以点击；右侧圆形状态图标会展开最近 8 个在线 Agent 终端会话。
 macOS Terminal 和 iTerm2 会按 TTY 精确选中对应标签页或 Session，Ghostty 1.4+ 还支持精确选择分屏。
+Rex 默认只能选中会话；在 Rex 设置 → General 中打开 Remote Control 后可选中标签页。通过 Rex 连接的远程主机不支持。
 VS Code 和 JetBrains IDE 通过随包扩展精确选择终端；未安装扩展时，以及 Warp、WezTerm 和旧版 Ghostty，
-仅前置对应应用。跳转 Terminal、iTerm2 或 Ghostty 时，macOS 可能要求 Automation 权限，
+仅前置对应应用。跳转 Terminal、iTerm2、Ghostty 或 Rex 时，macOS 可能要求 Automation 权限，
 可在「设置 → 终端跳转」管理权限与扩展。
 
 ### 鼠标互动
@@ -192,7 +208,7 @@ VS Code 和 JetBrains IDE 通过随包扩展精确选择终端；未安装扩展
 | 按住并向右拖动     | 播放向右拖行动画，同时移动桌宠                           |
 | 按住并向左拖动     | 播放向左拖行动画，同时移动桌宠                           |
 | 鼠标移开或拖动结束 | 恢复默认待机动画                                         |
-| 右键桌宠           | 切换桌宠、调大小、消息气泡、用量展示模式、面板主题、CC Bridge、「帮助」、打开主菜单、退出 |
+| 右键桌宠           | 切换桌宠、调大小、消息气泡、用量展示模式、面板主题、「帮助」、打开主菜单、退出 |
 
 右键菜单「宠物大小」提供 50%～200% 的滑动条，拖动时实时缩放并显示百分比，
 点击「恢复默认」回到 100%。大小会自动保存，切换桌宠或重启后保留；缩放时脚底位置固定。
@@ -209,13 +225,14 @@ Hook 状态卡和消息气泡在宠物小于 100% 时同比例缩小，文字、
 
 在 **主菜单 → 设置 → 启动保护** 打开「Shadowrocket」开关（默认关闭）。
 启动保护按软件分别配置，当前提供 Shadowrocket，后续软件可在同一分组增加独立开关。
-通过 CC Pets 包装器启动 `claude` / `codex` 时，会先确认 Shadowrocket 的系统 VPN
+通过 CC Pets 包装器启动 `claude` / `codex` 并使用官方端点时，会先确认 Shadowrocket 的系统 VPN
 状态为已连接，再向对应服务的 `/cdn-cgi/trace` 发起 HTTPS GET，检查出口 IP 和地区；失败会在终端提示原因并返回非零退出码，
 不会启动 CLI，也不会登记会话或发送启动事件。关闭开关后不进行网络检查。
+`agy` 只检查 Shadowrocket 是否已连接：Google 的服务域名没有 `/cdn-cgi/trace` 这类端点，无法核验出口地区。
 
 仅识别 Shadowrocket 的 VPN 配置，不把「应用进程正在运行」当成代理已连接。
 Claude 默认检查 `api.anthropic.com`；Codex 根据当前 Home 的 `auth.json` 选择：ChatGPT 登录检查
-`chatgpt.com`，API Key 登录检查 `api.openai.com`。模式未知（例如凭据仅在 Keychain 中）时，两者都必须通过。
+`chatgpt.com`，API Key 登录检查 `api.openai.com`。登录模式未知且两个候选端点均为官方端点时，两者都必须通过。
 返回的 `ip`、`loc`、`h` 必须有效且匹配目标域名；`loc=CN` 或 `HK` 会阻止启动。
 请求失败、非 HTTP 200、无效响应、未知地区、TLS 错误或超时也会阻止启动；成功时在终端显示域名、出口 IP 和地区。
 每次尝试连接最多等待 8 秒，请求总计最多 15 秒，外层进程保护时限为 16 秒。
@@ -228,9 +245,9 @@ Claude 默认检查 `api.anthropic.com`；Codex 根据当前 Home 的 `auth.json
 Claude 支持当前 `CLAUDE_CONFIG_DIR` 下 `settings.json` 中的网络环境变量及终端代理变量，
 优先使用其中的 `ANTHROPIC_BASE_URL`。Codex 支持 `CODEX_HOME/config.toml` 中常见的单行字符串
 路由配置（`model_provider`、`profile`、`model_providers.<id>.base_url`、`chatgpt_base_url`）、
-`--profile` / `-p`、`OPENAI_BASE_URL` 和终端代理变量。自定义地址检查同一源站的 `/cdn-cgi/trace`，
-不回退到其他域名；网关必须提供有效 trace，且结果只代表到网关的出口，不代表网关到上游的出口。
-复杂路由 TOML、未支持的云服务商、命令行配置覆盖及项目网络覆盖会拒绝检查并提示原因。
+`--profile` / `-p`、`OPENAI_BASE_URL` 和终端代理变量。自定义端点、Codex 本地模型及 Claude 的
+Bedrock、Vertex、Foundry 模式会跳过 VPN 和出口地区检查。无法从支持的设置确认实际端点时，默认提示后继续启动。
+开启「严格保护」后，无法确认端点时将阻止启动。
 企业托管网络配置不在支持范围内。此检查不验证账号、密钥或服务支持地区，也不能保证探测后出口不变。
 直接启动原始 CLI 二进制或桌面客户端不会经过此保护。
 
@@ -260,6 +277,71 @@ Claude 支持当前 `CLAUDE_CONFIG_DIR` 下 `settings.json` 中的网络环境�
 `1536×1872`、`8×9` 网格解析；为 `2` 时按 `1536×2288`、`8×11` 网格解析。
 v2 新增的最后两行用于十六向鼠标跟随；只在桌宠空闲时启用，拖动、悬停互动和
 Agent 状态动画会优先播放。
+
+### 桌宠工作室
+
+打开「主菜单 → 宠物 → 桌宠工作室」，为需要的客户端点击「安装 Skill」，再到该客户端新开会话。
+选择创建新宠物、升级已有宠物、补充动作或修复素材，复制提示词并粘贴到会话里。
+可从同一页打开制作工作空间。制作新画面需要生图工具或自备图片。
+
+CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md)，
+默认不会安装到任何 AI 客户端。各客户端独立管理，更新应用也不会改动你安装的 Skill。
+页面支持检查版本、手动更新和卸载。已修改的托管版本会先提示，确认后备份至
+`~/.cc-pets/skill-backups/`。手动安装的同名目录不会被覆盖或删除。卸载 Skill 会保留宠物和工作空间。
+
+| 客户端 | 安装目录 |
+|---|---|
+| [Codex CLI](https://developers.openai.com/codex/skills) | `~/.agents/skills/cc-pets-studio/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
+
+**制作宠物增强副本**。Studio 支持与 ByteMochi 相同的[分层待机](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作)，包括自然眨眼、眼神微动、部件偶发抖动和尾巴摆动。
+这些效果需要对应图层。旧版整身眨眼动作仍按日常动作播放。
+可以让 AI 按 Skill 指引制作，也可以直接使用原生 `cc-pets studio`，无需额外运行环境。
+在「桌宠工作室」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
+
+```sh
+sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
+work="$(cc-pets studio workspace ByteMochi)"
+cc-pets studio inspect "$sheet" "$work/idle.png"
+cc-pets studio plan "$sheet" "$work/plan" --kind creature
+```
+
+内置 ByteMochi 已包含高清精灵图、分层待机和独立动作。已有分层的宠物可用 `cc-pets studio inspect "$sheet" "$work/layers" --export-layers` 导出图层，编辑后用 `cc-pets studio repair "$sheet" "$work/package" --layers "$work/layers"` 保留其他动作与配置。
+
+升级未分层的宠物时，将 `sheet` 换成对应的目录，
+根据 `idle.png` 选帧。用 `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`
+打包时，先填闭眼编号，再填姿势最接近的睁眼编号。
+插画可以使用 `--smooth` 改善缩放观感，它不会增加原画细节。查看 `preview.gif`（左原版、右增强）
+和 `idle-review.json`，复核头部或脚底跳动明显的帧。工作文件留在
+`~/.cc-pets/workspace/<原名>/<批次>/`。确认后选择一种安装方式。
+
+- **仅新增**。运行 `cc-pets studio install "$work/package" --mode add`，安装名为原名加 `-HD`，重名时停止。
+- **覆盖原宠物**。仅限已安装的外部宠物。运行 `cc-pets studio install "$work/package" --mode replace`，
+  把完整旧目录移到本批次的 `backup-*/<原名>/` 后按原名安装。若安装失败，脚本会尝试恢复旧目录。
+
+两种模式都只把运行文件装进 `~/.cc-pets/pets/`。扩展文件 `cc-pet.json` 与原图指纹绑定，
+替换精灵图后需要重新制作。旧版本忽略此文件。
+
+非生物桌宠可以用 `--kind machine`、`--kind object` 或 `--kind abstract`。这些预设会关闭
+额外的呼吸、随机张望、鼠标跟随、连击表情和落地压扁，保留原图自带的动作。
+例如纸箱可用 `--kind object --idle-frame 0` 固定待机，机器人可用 `--kind machine --track`
+启用已有的 v2 方向图。没有休眠素材时不会自动进入休眠。
+
+制作[全套精灵图、独立部件和扩展动作](skills/cc-pets-studio/references/hd-clips.md)时，
+上方的 `plan` 命令会输出角色参考和逐行绘制清单，生成新画面需要另配生图工具或提供原画。
+可选的 `--layers` 支持固定、旋转、摆动和亮暗变化。提供 `--rows` 后，工具会校验并拼装整套动作。
+
+人形角色可用 `--kind humanoid --personality lazy --actions yawn stretch chin-rest`
+规划[独立日常动作](skills/cc-pets-studio/references/gestures.md)。每个动作可以有独立权重和冷却时间。
+`--actions` 会替换默认列表。完整制作时，Skill 会按角色结构评估动作、表情、部件、休眠和特色表现。
+规划时可加 `--features blink gaze twitch twitch`，表示需要眨眼层、眼神微动和两个独立抖动层。
+打包时将计划目录作为 `--plan DIR` 与素材一起传给 `build`。缺少已选动作或能力时，Studio 会列出缺项并停止打包。画面质量仍需查看预览。
+
+用 `cc-pets studio budget "$work/package"` 查看成品的扩展素材用量，也可传入已安装的增强宠物目录。
+动作条带和分层图合计上限为 2400 万像素，达到 90% 时预警。单条动作和整张分层图各限 1200 万像素。
+基础精灵图另计。合计超过 1200 万像素时，旧客户端可能跳过部分动作。
+新版客户端兼容旧包中 `scan`、`track`、`emotes` 和 `rigid` 的数字 0 和 1，新包使用 JSON 布尔值。
 
 交互区域存在重叠时，按“口袋、头部、脚部、身体左右侧”的优先级识别。拖动超过
 3 像素后才进入拖动状态，避免普通点击被误判为拖动。
@@ -440,15 +522,16 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
 - macOS 13 或更高版本
 - Node.js 18 或更高版本，仅供 npm 安装与升级使用；桌宠本身以及 `cc-pets` 命令、Hooks、
   CC Bridge 都是原生程序，运行时不依赖 Node
-- 已安装并登录 Codex CLI 和/或 Claude Code CLI
+- 已配置 Codex、Claude Code 或 Antigravity CLI（`agy`）中的至少一种
 - zsh
-- Xcode Command Line Tools，可通过 `xcode-select --install` 安装
+- 从源码构建时需要 Xcode Command Line Tools，可通过 `xcode-select --install` 安装
 
 ## CC Bridge
 
-[CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code / Codex 会话互发消息并预留文件。
+[CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code、Codex 和 Antigravity CLI 会话互发消息并预留文件。
+原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 启用 Sidecar 后支持自动唤醒。
 身份识别优先验证会话 ID；按 PID 回退时只接受唯一在线会话，共享宿主下身份不明确会拒绝操作。
-Codex 消息使用接收方的 Home 投递。
+Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送消息和附件，回复会回到原线程。
 多个 Codex 会话共用 app-server PID 时，Agent 在每次 MCP 调用中传入 Bridge hook 提供的当前 `session_id`。
 更新后需重新连接 MCP，以加载新的工具定义。
 
@@ -458,7 +541,7 @@ Codex 消息使用接收方的 Home 投递。
 未确认的信箱消息可在异常退出后恢复。输出和确认之间崩溃时可能重复投递同一消息 ID；送达不代表已读或同意。
 关闭自动唤醒后，已运行的 watcher 也会停止主动取信；关闭 Bridge 后 CLI 拒绝发送、改名和收件。
 集成未能完整移除时会报错，可排除原因后重试。详细配置与投递边界见使用指南，修复列表见
-[未发布更新记录](./CHANGELOG.zh-CN.md#unreleased)。
+[更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 安装
 
@@ -470,9 +553,11 @@ npm install -g cc-pets@latest --allow-scripts=cc-pets
 codex
 # 或
 claude
+# 或
+agy
 ```
 
-`--allow-scripts=cc-pets` 用于允许新版 npm 执行 CC Pets 的 `postinstall`，完成原生应用构建、
+`--allow-scripts=cc-pets` 用于允许新版 npm 执行 CC Pets 的 `postinstall`，完成预签名程序的完整性校验、
 Hooks、shell 集成和 `~/Applications/CC Pets.app` 的安装。缺少它时安装仍会成功退出，
 但这些步骤一个都不会执行。
 
@@ -506,26 +591,35 @@ cc-pets install
 codex
 # 或
 claude
+# 或
+agy
 ```
 
 npm 12 会把本地目录安装识别为项目范围安装，不接受命令行传入的 `--allow-scripts`。
 因此本地源码安装显式跳过生命周期脚本，再通过 `cc-pets install` 执行可重复的初始化流程。
 
-两种方式都会安装 `cc-pets`、`codex-with-pet` 和 `claude-with-pet`。
-npm 的安装后脚本会自动构建原生应用、安装两套 Agent Hooks，并在 `~/.cc-pets/shims` 下生成指向包装脚本的
-`codex` 与 `claude` 软链，再向 `~/.zshrc` 追加带明确标记的一行把该目录前置到 `PATH`，不会覆盖真实的 CLI 二进制。
+两种方式都会安装 `cc-pets`、`codex-with-pet`、`claude-with-pet` 和 `agy-with-pet`。
+安装器会安装原生应用和已发现账号的 Agent Hooks，并在 `~/.cc-pets/shims` 下生成指向包装脚本的
+`codex`、`claude` 与 `agy` 软链，再向 `~/.zshrc` 追加带标记的配置，把该目录前置到 `PATH`。
 用 shim 而不是 alias，是因为 alias 名区分大小写而 macOS 文件系统默认不区分：`Claude`、`CODEX` 这类写法
 匹配不到 alias，会直接命中真二进制，桌宠不会被拉起。shim 让任意大小写写法都落到同一个文件上。
 
 ### 多账号
 
-CC Pets 会自动发现并集成官方 `~/.claude` 和 `~/.codex` Home。`~/.claude-x`、
+CC Pets 会自动发现并集成已安装 CLI 的默认 Home，包括 `~/.claude`、`~/.codex` 和 `~/.gemini`。`~/.claude-x`、
 `~/.codex-work` 等自定义 Home 不会被自动扫描，必须从「主菜单 → 多账号」（位于“宠物”下方）手动添加。
 默认使用文件夹名作为账号名称并保持原样，也可以在该页的“管理”菜单中重命名。每个 Provider
 拥有独立的循环额度卡片，用量页也可以按账号筛选本机会话 Token 历史。
 
 添加账号时会配置 Pet Hooks 和用量采集。若 CC Bridge 已开启，会同时配置它的 Hooks、
 权限与 MCP；若尚未开启，之后启用 CC Bridge 时会自动为所有已登记账号补齐。
+
+Antigravity Home 选择包含 `antigravity-cli/` 子目录的 Gemini 根目录。在多账号页添加自定义根目录后，
+启动 `agy` 时可以指定对应目录。
+
+```bash
+CC_PETS_ANTIGRAVITY_HOME=/absolute/path/to/gemini-root agy
+```
 
 首次安装需要新开终端让 `PATH` 生效；以后升级只需执行 npm 命令。
 同时会将标准 macOS 应用安装到 `~/Applications/CC Pets.app`，可从 Finder 或 Launchpad 启动，
@@ -536,6 +630,7 @@ CC Pets 会自动发现并集成官方 `~/.claude` 和 `~/.codex` Home。`~/.cla
 随后在后台复用首次安装时记录的 Node.js/npm 完成升级；用户无需打开终端。升级会同步更新原生应用、
 Codex/Claude Hooks 和 shell 集成，并自动重启正在运行的桌宠。自动更新不会请求管理员权限；如果原来的
 全局 npm 目录不可写或 Node.js/npm 已被移动，应用会保留旧版本并显示更新日志和手动升级命令。
+预发布版（如 `2.6.0-beta.3`）同样会收到同号或更高的正式版更新。
 
 ### 指定真实 CLI 路径
 
@@ -554,10 +649,12 @@ export CODEX_REAL_BIN=/absolute/path/to/codex
 export CLAUDE_REAL_BIN=/absolute/path/to/claude
 ```
 
+如果真实 Antigravity CLI 不在当前 `PATH`，设置 `AGY_REAL_BIN=/absolute/path/to/agy`。
+
 ## 命令说明
 
 ```bash
-# 构建原生程序
+# 校验发布包内的签名程序；从源码安装时会重新构建
 cc-pets build
 
 # 独立启动桌宠；独立启动时不会随 CLI 自动退出
@@ -581,7 +678,7 @@ cc-pets clean
 # 检查安装、Hooks、status line、shim 与 CC Bridge 是否正常，并给出修复建议；输出已脱敏，可直接贴进 issue
 cc-pets doctor
 
-# 打开主菜单并定位到页面（overview / sessions / usage / pet / accounts / alerts / general / diagnostics，省略则打开上次看的页面）
+# 打开主菜单并定位到页面（overview / sessions / bridge / usage / pet / accounts / alerts / general / diagnostics，省略则打开上次看的页面）
 cc-pets open [page]
 
 # 列出偏好、桌宠素材、台词、缓存与运行时状态的存放位置和大小（--json 输出机器可读格式）
@@ -599,7 +696,7 @@ printf '%s' '{"schemaVersion":1,"provider":"MyAgent","state":"thinking"}' \
 # 手动修复或重新初始化 Hooks、shell 集成，并让已运行桌宠加载当前版本
 cc-pets install
 
-# CC Bridge（实验性，默认关闭）：让本机 Claude Code / Codex 会话互发消息，详见 CC_BRIDGE.zh-CN.md
+# CC Bridge（实验性，默认关闭），详见 CC_BRIDGE.zh-CN.md
 cc-pets bridge enable
 cc-pets bridge status
 cc-pets bridge disable
@@ -621,6 +718,9 @@ codex-with-pet
 
 # 启动桌宠后进入 Claude Code CLI
 claude-with-pet
+
+# 启动桌宠后进入原生 Antigravity CLI
+agy-with-pet
 ```
 
 项目版本以 `package.json` 为唯一来源。发布新版本时执行 `npm version patch`、
@@ -650,6 +750,13 @@ Claude 用量来自官方 status line 输入中的 `rate_limits.five_hour` 与
 `rate_limits.seven_day`。其中的 `used_percentage` 会换算为剩余百分比。该字段仅面向
 Claude.ai Pro/Max 订阅账号，并在会话完成首次 API 响应后出现；字段尚不可用时显示 `--`。
 
+Antigravity CLI 从 `~/.gemini/antigravity-cli/brain` 或已登记 CLI Home 的对应目录读取会话转录，
+Antigravity App 从 `~/.gemini/antigravity/brain` 读取。两种来源的 Token 和请求数分别展示。
+Antigravity 的展示模式位于「多账号 → 悬停面板显示」，与 Codex 和 Claude 使用同一组设置。
+在「多账号 → 悬停面板显示 → 额度卡片顺序」中拖动即可调整各家额度卡片的顺序。
+订阅额度由 `agy -p /usage --output-format json` 读取，每个已登录账号只显示一份可用的五小时与周额度。
+API key 模式展示本地用量。
+
 Claude Code 本地 Token 来自 `~/.claude/projects` 下的会话转录：
 
 - 每条 `type = assistant` 的记录带 `message.usage`，是**单次请求的增量**，与 Codex 的
@@ -678,9 +785,9 @@ Codex 侧同理：桌宠固定只统计 `~/.codex`，不读继承来的 `CODEX_H
 本地 Token 是 CLI 会话事件的原始计数，不等同于订阅额度。官方额度可能受模型、缓存和
 请求复杂度等因素影响，应始终以服务端返回的百分比为准。
 
-额度详情面板使用青色区分 Codex、紫色区分 Claude。标题行显示在线 Agent 数，下方汇总条
-分别展示 Codex、Claude 的「今日」与「最近 7 天」Token，并显示最近刷新时间。统计用的是与订阅无关的
-自然日窗口（今日 = 本机零点至今，最近 7 天 = 含今天在内的 7 个自然日），因为两家的
+额度详情面板用青色标识 Codex、紫色标识 Claude、蓝色标识 Antigravity。标题行显示在线 Agent 数，下方分别展示
+Codex、Claude、Antigravity CLI 和 Antigravity App 的「今日」与「最近 7 天」Token，并显示最近刷新时间。统计用的是与订阅无关的
+自然日窗口（今日 = 本机零点至今，最近 7 天 = 含今天在内的 7 个自然日），因为各家的
 `resets_at` 并不一致，按各自订阅窗口算出的数不在同一区间上，相加没有意义。每个 Agent 卡片按 5 小时和 7 天两列
 展示官方剩余百分比（主值）、本机 Token 用量和重置时间，右侧是近 7 天额度趋势。右键菜单的
 “用量展示模式”保留原有切换控件，按已登记账号分别设置，旧的平台设置作为未单独设置账号的默认值。
@@ -715,8 +822,8 @@ API 用量模式只替换对应
 
 ## 素材与版权
 
-**本项目不自建素材仓库。** 仓库和 npm 包里只有一个内置素材 `ByteMochi.webp`（原创角色
-ByteMochi，随代码按 MIT License 分发）。其余桌宠素材一律**由用户自己从素材源按需下载**
+**本项目不自建素材仓库。** 仓库和 npm 包里只内置原创角色 ByteMochi，随代码按 MIT License 分发。
+其余桌宠素材一律**由用户自己从素材源按需下载**
 到本机 `~/.cc-pets/pets/`，既不进仓库，也不进 npm 发布包。
 
 `cc-pets pet` 兼容 [PetDex](https://petdex.dev) 的公开清单接口：清单读
@@ -725,10 +832,10 @@ CC Pets 只负责把素材取回本机并渲染，不修改、不转存、不再
 和平台所有，使用前请遵守 PetDex 与素材作者的许可和使用条款。桌宠不会直接读取 PetDex CLI
 或 Codex 桌面端的素材目录；Codex 素材可通过应用内导入功能复制到 CC Pets 自有目录。
 
-格式方面，内置素材按 `8×9` 网格解析；外部 Codex/PetDex 素材支持
+内置 ByteMochi 的精灵图为 `3072×3744`，按 `8×9` 网格解析，每格 `384×416`。外部标准 Codex/PetDex 素材支持
 `spriteVersionNumber` v1（`1536×1872`、`8×9`）和
 v2（`1536×2288`、`8×11`），单元格均为 `192×208`，前九行遵循相同的动作协议。
-程序会自动收集 `Sources/CCPets/Resources/` 下的 `.webp` 和 `.png` 作为内置素材——
+构建时会收集 `Sources/CCPets/Resources/` 下含 `pet.json` 的素材目录，也兼容顶层的单张精灵图。
 向仓库提交新的内置素材时，必须是原创作品或带有允许再分发的明确许可证，
 受版权保护的角色不要放进来。
 
@@ -791,6 +898,22 @@ cc-pets pet add boba --as 波霸
 反复启动是幂等的：已经导入过的素材因为同名而跳过，不会重复复制。关掉开关不会删除已经
 导入的素材，想删用 `cc-pets pet remove`。
 
+#### 应用内发现宠物
+
+主菜单「宠物」页有「发现宠物」标签，不用命令行也能浏览、安装社区宠物：每页 25 只，可翻页和
+跳页，支持搜索、类型筛选（角色 / 生物 / 物件）和「隐藏已安装」。点卡片看动画预览；「使用」会把
+宠物下载到 `~/.cc-pets/pets/` 并直接换上，「仅安装」只下载。
+
+默认顺序与 PetDex 网站画廊一致，按安装量从高到低。除素材清单外，这个页面还会请求：
+
+- `https://petdex.dev/api/pets/search?sort=installed`：安装量前 300 名（5 次请求，缓存 6 小时）。
+  这是 PetDex 网站自用、未写进文档的接口；请求失败时按清单原顺序排列。
+- `https://assets.petdex.dev/pets/<slug>/preview.webp`：卡片缩略图，每张几十 KB。只有打开详情
+  预览或缩略图缺失时才下载整张精灵图。
+
+两者都缓存在 `~/.cc-pets/cache/` 下：`popular-petdex.json`，以及 `petdex-previews/` 里最多
+200 MB 的图片。`cc-pets clean` 会一并清除。
+
 #### 其他
 
 素材清单按源分别缓存 6 小时，加 `--refresh` 强制刷新。下载只接受源白名单内的 host（PetDex
@@ -811,7 +934,7 @@ PetDex 官方 CLI（`npx petdex install <slug>`）会把素材放在 `~/.petdex/
 
 ## 隐私
 
-- 可选 Shadowrocket 启动保护默认关闭；启用后检查本机 VPN 状态，并向配置的服务 `/cdn-cgi/trace` 端点发起 HTTPS 请求。端点可见连接的出口 IP；请求不携带账号凭据、校验 TLS 且不跟随重定向。路由与支持限制见启动保护章节。
+- 可选 Shadowrocket 启动保护默认关闭；Claude 和 Codex 使用官方端点时，启动保护检查本机 VPN 状态，并向官方服务的 `/cdn-cgi/trace` 发起 HTTPS 请求。端点可见连接的出口 IP；请求不携带账号凭据、校验 TLS 且不跟随重定向。路由与支持限制见启动保护章节。
 - Token 统计还会读取本机 Codex SQLite 日志和线程元数据，并在本机缓存派生用量与增量读取游标，不上传这些日志。
 - 已安装的终端扩展仅监听 `127.0.0.1`，并验证本地请求身份；实例元数据与本地访问令牌保存在 `~/Library/Application Support/CC Pets/ide-instances/`，权限仅限本人。扩展安装经确认后写入所选 IDE 的插件或扩展目录；通过脚本跳转终端需要 macOS Automation 权限。
 - Codex 额度通过本机 Codex CLI 启动的官方 App Server 读取，沿用 Codex CLI 自身的登录状态；Codex Token 从本机已登记 Home 的会话记录及 SQLite 数据读取（默认 Home 可用 `CC_PETS_CODEX_HOME` 覆盖）。
@@ -821,7 +944,7 @@ PetDex 官方 CLI（`npx petdex install <slug>`）会把素材放在 `~/.petdex/
 - Agent Hooks 向当前用户的临时目录写入脱敏状态事件和额度缓存；事件可包含工作目录、Home 和转录路径，用于会话标签与生命周期跟踪，不包含转录正文。
 - 额度历史默认关闭；启用后只在本机保留最近 7 天的剩余比例快照。
 - 状态卡显示会话标签、状态及脱敏工具类别，悬停提示可显示完整会话名和工作目录；Agent 通知显示 Provider 和脱敏状态，不显示会话正文。
-- 项目不上传会话内容、额度、凭据或使用统计，也不包含遥测服务。
+- 项目不包含遥测服务，默认不上传会话内容、额度、凭据或使用统计。启用 Slack 适配器后，发给 Slack agent 的消息正文和发送方的 Bridge 名字、ref 会发布到配置的频道。跨机附件也会上传到该频道，频道成员可见。电脑对端还会在该频道交换在线会话名单（名称、路由标识、Agent 类型及忙闲状态）。
 - 桌宠启动时及 CLI 再次唤起桌宠时会向 npm Registry 查询最新版本号（同一次运行内最多每 10 分钟一次）；仅在有新版本时再读取该版本 tag 中已提交的 Release Note，依次尝试 raw.githubusercontent.com、jsDelivr，最后回退到 GitHub Release API。请求不携带任何账号或使用数据。
 - 右键“退出桌宠”或执行 `cc-pets uninstall` 后，不会继续运行后台守护进程。
 - [CC Bridge](./CC_BRIDGE.zh-CN.md) 默认关闭；开启后，会话之间的消息正文会保存在当前用户的临时目录

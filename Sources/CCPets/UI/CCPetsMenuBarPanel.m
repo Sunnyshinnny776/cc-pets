@@ -1,8 +1,10 @@
 #import "CCPetsMenuBarPanel.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsStatusItem.h"
 #import "CCPetsMenuBarSummary.h"
 #import "CCPetsGlassView.h"
 #import "CCPetsL10n.h"
+#import "CCPetsProviderRegistry.h"
 #import "CCPetsUsagePage.h"
 
 static const CGFloat PanelWidth = 300;
@@ -18,11 +20,13 @@ static NSColor *PrimaryInk(void) { return [NSColor colorWithWhite:0.97 alpha:1];
 static NSColor *SecondaryInk(void) { return [NSColor colorWithWhite:0.80 alpha:1]; }
 static NSColor *TertiaryInk(void) { return [NSColor colorWithWhite:0.80 alpha:0.62]; }
 
-// 与悬停面板同一组品牌色：Codex 青、Claude 紫（原生玻璃上提亮一档）。
+// 与悬停面板共用品牌色，原生玻璃可选更亮的配色。
 static NSColor *ProviderColor(NSString *provider, BOOL liquid) {
-    if ([provider isEqualToString:@"Claude"]) {
-        return liquid ? [NSColor colorWithRed:0.80 green:0.66 blue:1.00 alpha:1]
-            : [NSColor colorWithRed:0.66 green:0.43 blue:0.94 alpha:1];
+    CCPetsProviderDescriptor *descriptor = CCPetsProviderForName(provider);
+    NSArray<NSNumber *> *channels = liquid ? descriptor.glassColorRGB : descriptor.standardColorRGB;
+    if (channels.count == 3) {
+        return [NSColor colorWithRed:channels[0].doubleValue green:channels[1].doubleValue
+            blue:channels[2].doubleValue alpha:1];
     }
     return [NSColor colorWithRed:0.30 green:0.82 blue:0.90 alpha:1];
 }
@@ -317,6 +321,10 @@ static NSString *ResetText(id value) {
 - (CCPetsMenuBarRow *)headerRow:(NSDictionary *)snapshot {
     NSImage *sheet = [snapshot[@"sheet"] isKindOfClass:NSImage.class] ? snapshot[@"sheet"] : nil;
     NSInteger rowCount = MAX(1, [snapshot[@"rowCount"] integerValue]);
+    NSImage *first = CachedPetFirstFrame(sheet, nil, rowCount);
+    NSImage *image = first ?: sheet;
+    NSSize cell = first ? first.size : NSMakeSize(sheet.size.width / 8.0, sheet.size.height / rowCount);
+    NSRect source = NSMakeRect(0, image.size.height - cell.height, cell.width, cell.height);
     NSString *name = [snapshot[@"name"] isKindOfClass:NSString.class] ? snapshot[@"name"] : @"CC Pets";
     NSString *status = [snapshot[@"status"] isKindOfClass:NSString.class] ? snapshot[@"status"] : @"";
     NSColor *statusColor = [snapshot[@"statusColor"] isKindOfClass:NSColor.class]
@@ -324,12 +332,10 @@ static NSString *ResetText(id value) {
     NSUInteger approvals = [snapshot[@"approvals"] unsignedIntegerValue];
     return [self rowWithHeight:50 drawer:^(NSRect bounds, BOOL hovered) {
         CGFloat x = RowInset;
-        if (sheet) {
-            // 精灵图 8 列；第一行第一格是默认待机帧。翻转视图里按图片自身坐标取格子。
-            NSSize cell = NSMakeSize(sheet.size.width / 8.0, sheet.size.height / rowCount);
+        if (image) {
             CGFloat height = 40, width = height * cell.width / MAX(1, cell.height);
-            [sheet drawInRect:NSMakeRect(x - 4, NSMidY(bounds) - height / 2.0, width, height)
-                fromRect:NSMakeRect(0, sheet.size.height - cell.height, cell.width, cell.height)
+            [image drawInRect:NSMakeRect(x - 4, NSMidY(bounds) - height / 2.0, width, height)
+                fromRect:source
                 operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
             x += width;
         }
@@ -369,7 +375,7 @@ static NSString *ResetText(id value) {
         NSString *display = [session[@"displayName"] isKindOfClass:NSString.class] ? session[@"displayName"] : @"";
         NSString *name = display.length > 0 ? display : (session[@"provider"] ?: @"Agent");
         NSString *state = [session[@"state"] isKindOfClass:NSString.class] ? session[@"state"] : @"";
-        NSString *status = session[@"status"] ?: @"";
+        NSString *status = [NSString stringWithFormat:@"%@ · %@", L(@"Local"), session[@"status"] ?: @""];
         NSString *terminal = [session[@"terminal"] isKindOfClass:NSString.class] ? session[@"terminal"] : @"";
         NSUInteger waiting = [session[@"pendingMessages"] unsignedIntegerValue];
         NSColor *dotColor = (stateColor ? stateColor(state) : nil) ?: SecondaryInk();
@@ -410,7 +416,9 @@ static NSString *ResetText(id value) {
 - (CCPetsMenuBarRow *)quotaRow:(NSDictionary *)quota {
     NSString *provider = [quota[@"provider"] isKindOfClass:NSString.class] ? quota[@"provider"] : @"Agent";
     NSString *profileName = [quota[@"profileName"] isKindOfClass:NSString.class] ? quota[@"profileName"] : nil;
-    NSString *name = profileName.length > 0 && [profileName caseInsensitiveCompare:provider] != NSOrderedSame
+    NSString *defaultProfileName = [provider isEqualToString:@"Antigravity"] ? @"gemini" : provider;
+    NSString *name = profileName.length > 0 && [profileName caseInsensitiveCompare:provider] != NSOrderedSame &&
+        [profileName caseInsensitiveCompare:defaultProfileName] != NSOrderedSame
         ? [NSString stringWithFormat:@"%@ · %@", provider, profileName] : provider;
     BOOL api = [quota[@"apiMode"] boolValue];
     BOOL limited = [quota[@"state"] isEqual:@"limited"];

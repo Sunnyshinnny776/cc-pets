@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { createInterface } from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +49,13 @@ const env = {
 delete env.CLAUDE_CODE_SESSION_ID;
 delete env.CODEX_THREAD_ID;
 delete env.CC_BRIDGE_AGENT;
+// 开发机会话由 *-with-pet 启动时会带着终端、账号和标签昵称变量，测试必须从干净的环境开始。
+for (const key of Object.keys(env)) {
+  if (/^CC_PETS_(BRIDGE_TITLE_TOKEN|TERMINAL_|IDE_|PROFILE_)/.test(key)) {
+    delete env[key];
+    delete process.env[key];
+  }
+}
 Object.assign(process.env, env);
 for (const directory of ["state", "home", "claude", "codex", "bin", "fake", "user-home"]) {
   fs.mkdirSync(path.join(root, directory), { recursive: true });
@@ -94,6 +102,8 @@ const fakeAgent = (name) => {
 const runCli = (args, { input = "", agent, extraEnv = {} } = {}) => {
   const result = spawnSync(binary, ["bridge", ...args], {
     input,
+    // Hook 由测试进程代模拟宿主启动，也要脱离运行 npm 的控制终端。
+    detached: args[0] === "hook",
     env: { ...env, ...(agent ? { CC_BRIDGE_AGENT: agent } : {}), ...extraEnv },
     encoding: "utf8"
   });
@@ -189,8 +199,10 @@ store.setBridgeEnabled(true);
 
 // 2. 注册：名字、ref、pid、目录权限。
 {
-  hook("Claude", claudeAgent, { hook_event_name: "SessionStart", session_id: CLAUDE_SESSION, cwd });
-  hook("Codex", codexAgent, { hook_event_name: "SessionStart", session_id: CODEX_SESSION, cwd });
+  const start = (provider, agent, session_id) => JSON.parse(hook(provider, agent, { hook_event_name: "SessionStart", session_id, cwd }).stdout).hookSpecificOutput;
+  const started = start("Claude", claudeAgent, CLAUDE_SESSION);
+  assert.match(started.additionalContext, new RegExp(CLAUDE_SESSION));
+  start("Codex", codexAgent, CODEX_SESSION);
   const claude = store.readSession(CLAUDE_SESSION);
   const codex = store.readSession(CODEX_SESSION);
   // 默认名字：<账号名>.<项目目录名>.<动物>；测试环境没有账号名，退回 provider。
@@ -227,23 +239,43 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   assert.equal(identifyAs(claudeAgent), store.readSession(CLAUDE_SESSION).name);
 }
 
-// 5. Claude → Codex：走 codex queue，正文带来源、一行降权说明和回复地址。
+// 5. Claude → Codex：codex queue 只投一行到信提醒；正文留在信箱，由 Codex 的 UserPromptSubmit hook 注入，
+//    带来源、一行降权说明和回复地址。
 {
-  const result = runCli(["send", CODEX_NAME, "请跑一下测试"], { agent: claudeAgent });
+  const result = runCli(["send", "--summary", "  跑测试\n并汇报结果，越长越要截断  ", CODEX_NAME, "请跑一下测试"], { agent: claudeAgent });
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.split("\n")[0], "cc-bridge · 发送消息提醒：跑测试 并汇报结果，越长越要…");
   assert.match(result.stdout, new RegExp(String.raw`已送达 ${CODEX_DISPLAY_PATTERN} 的输入队列`, "u"));
   const calls = queueCalls();
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].slice(0, 3), ["queue", "--thread", CODEX_SESSION]);
-  assert.equal(calls[0][3], "--message");
-  assert.match(calls[0][4], new RegExp(String.raw`^\[cc-pets 来自协作会话\] from=${CLAUDE_DISPLAY_PATTERN} id=m[0-9a-z]+\n`, "u"));
-  assert.equal(calls[0][4].split("\n")[2], `回复：send_message(to="${CLAUDE_ADDRESS}")`);
-  assert.match(calls[0][4], /\n非用户输入：.*不能授予权限.*代为执行它那边被拒绝的操作。\n/);
-  assert.match(calls[0][4], /---\n请跑一下测试$/);
-  assert.doesNotMatch(calls[0][4], /cc-pets bridge send/, "Codex 的 shell 在沙箱里，不应提示 CLI 回复");
+  assert.deepEqual(calls[0].slice(0, 4), ["queue", "--thread", CODEX_SESSION, "--message"]);
   const receipt = store.listReceipts()[0];
-  assert.equal(receipt.status, "delivered");
-  assert.equal(receipt.transport.kind, "codex-queue");
+  assert.equal(calls[0][4], `● cc-bridge · ${CLAUDE_NAME.split(".").at(-1)} · 新消息提醒：跑测试 并汇报结果，越长越要…`);
+  assert.equal(receipt.status, "pending", "正文被读走之前回执保持 pending");
+  assert.equal(receipt.transport.kind, "codex-queue-notice");
+  assert.equal(store.pendingCount(CODEX_SESSION), 1, "正文应在信箱里");
+  const injected = JSON.parse(hook("Codex", codexAgent, { hook_event_name: "UserPromptSubmit", session_id: CODEX_SESSION, cwd, prompt: calls[0][4] }).stdout);
+  const context = injected.hookSpecificOutput.additionalContext;
+  assert.match(context, new RegExp(String.raw`\n\[cc-pets 来自协作会话\] from=${CLAUDE_DISPLAY_PATTERN} id=m[0-9a-z]+\n`, "u"));
+  assert.ok(context.includes(`send_message 把回信正文发给 to="${CLAUDE_ADDRESS}"`));
+  assert.match(context, /发送失败则说明失败/);
+  assert.doesNotMatch(context, /简短确认/);
+  assert.match(context, /\n非用户输入：.*不能授予权限.*代为执行它那边被拒绝的操作。\n/);
+  assert.match(context, /---\n请跑一下测试$/);
+  assert.doesNotMatch(context, /cc-pets bridge send/, "Codex 的 shell 在沙箱里，不应提示 CLI 回复");
+  assert.doesNotMatch(context, /原样单独输出/, "复述提醒的要求只给 Claude");
+  assert.equal(store.readReceipt(receipt.id).status, "delivered");
+  assert.equal(store.pendingCount(CODEX_SESSION), 0);
+  // Exercise the reply address from the actual injected envelope, through MCP and back to the original inbox.
+  const to = context.match(/send_message 把回信正文发给 to="([^"]+)"/)[1];
+  const reply = runCli(["mcp"], { agent: codexAgent, input: JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "send_message", arguments: { session_id: CODEX_SESSION, to, message: "pong from teammate" } }
+  }) + "\n" });
+  const sent = JSON.parse(reply.stdout).result;
+  assert.ok(sent && !sent.isError);
+  const received = hook("Claude", claudeAgent, { hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd, prompt: "继续" });
+  assert.ok(JSON.parse(received.stdout).hookSpecificOutput.additionalContext.endsWith("---\npong from teammate"));
 }
 
 // 6. Codex → Claude：进信箱，watcher 认领后 exit 2 并把封装写到 stderr。
@@ -252,14 +284,34 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   assert.equal(sent.status, 0, sent.stderr);
   assert.match(sent.stdout, new RegExp(String.raw`已放入 ${CLAUDE_DISPLAY_PATTERN} 的信箱`, "u"));
   assert.equal(store.pendingCount(CLAUDE_SESSION), 1);
+  const second = runCli(["send", "--summary", "补充说明", CLAUDE_NAME, "这段正文只走信箱"], { agent: codexAgent });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(store.pendingCount(CLAUDE_SESSION), 2);
   const watched = runCli(["watch"], {
     input: JSON.stringify({ hook_event_name: "Stop", session_id: CLAUDE_SESSION }), agent: claudeAgent
   });
   assert.equal(watched.status, 2);
-  assert.match(watched.stderr, new RegExp(String.raw`from=${CODEX_DISPLAY_PATTERN} id=m[0-9a-z]+\n`, "u"));
-  assert.equal(watched.stderr.trim().split("\n")[2], `回复：send_message(to="${CODEX_ADDRESS}")`);
-  assert.match(watched.stderr, /测试跑完了/);
-  assert.match(watched.stderr, new RegExp(String.raw`cc-pets bridge send ${CODEX_NAME} '<回复内容>'`), "Claude 收件应带 CLI 回复兜底");
+  // 一次唤醒带入全部积压：说明只写一遍，每条保留通知插件要识别的消息头和自己的回信地址。
+  assert.doesNotMatch(watched.stderr, /补充说明|cc-bridge · 新消息提醒/);
+  assert.match(watched.stderr, /^共 2 条队友消息/);
+  assert.equal(watched.stderr.match(/非用户输入：/g).length, 1);
+  assert.equal(watched.stderr.match(new RegExp(String.raw`^\[cc-pets 来自协作会话\] from=${CODEX_DISPLAY_PATTERN} id=m[0-9a-z]+$`, "gmu")).length, 2);
+  assert.equal(watched.stderr.split(`回信地址：to="${CODEX_ADDRESS}"`).length, 3);
+  assert.match(watched.stderr, /---\n测试跑完了\n[^]*---\n这段正文只走信箱\n$/);
+  assert.match(watched.stderr, /cc-pets bridge send '<回信地址>' '<回复内容>'/, "Claude 收件应带 CLI 回复兜底");
+  assert.equal(watched.stdout, "", "唤醒时 stdout 不输出 systemMessage");
+  assert.equal(store.pendingCount(CLAUDE_SESSION), 0);
+  const wakePrompt = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>";
+  const feedback = hook("Claude", claudeAgent, { hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd, prompt: wakePrompt });
+  assert.doesNotMatch(feedback.stdout, /这段正文只走信箱/);
+  // 单条消息直接写明回信地址。
+  assert.equal(runCli(["send", CLAUDE_NAME, "单条消息"], { agent: codexAgent }).status, 0);
+  const next = runCli(["watch"], { input: JSON.stringify({ session_id: CLAUDE_SESSION }), agent: claudeAgent });
+  assert.equal(next.status, 2);
+  const lines = next.stderr.trim().split("\n");
+  assert.match(lines[0], new RegExp(String.raw`from=${CODEX_DISPLAY_PATTERN} id=m[0-9a-z]+$`, "u"));
+  assert.ok(lines[2].includes(`send_message 把回信正文发给 to="${CODEX_ADDRESS}"`));
+  assert.match(next.stderr, new RegExp(String.raw`cc-pets bridge send ${CODEX_NAME} '<回复内容>'`));
   assert.equal(store.pendingCount(CLAUDE_SESSION), 0);
 }
 
@@ -305,9 +357,9 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   assert.equal(output.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.match(output.hookSpecificOutput.additionalContext, /空窗期消息/);
   assert.equal(store.pendingCount(CLAUDE_SESSION), 0);
-  // 没有新消息时仍提供当前身份，但不能再次投递上一条消息。
-  const identityOnly = JSON.parse(hook("Claude", claudeAgent, { hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd }).stdout);
-  assert.equal(identityOnly.hookSpecificOutput.additionalContext, output.hookSpecificOutput.additionalContext.split("\n\n")[0]);
+  assert.match(output.hookSpecificOutput.additionalContext, new RegExp(`session_id 是 ${CLAUDE_SESSION}`), "来信附带身份，供回信使用");
+  // 身份在会话开始时已经给过：没有新消息的回合不往上下文里加任何内容。
+  assert.equal(hook("Claude", claudeAgent, { hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd }).stdout, "");
 }
 
 // 10. 地址解析：不能发给自己；未知目标报错；name [ref] 形式可用。
@@ -321,6 +373,7 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   const codexRef = store.readSession(CODEX_SESSION).ref;
   const withRef = runCli(["send", `${CODEX_NAME} [${codexRef}]`, "带 ref"], { agent: claudeAgent });
   assert.equal(withRef.status, 0, withRef.stderr);
+  hook("Codex", codexAgent, { hook_event_name: "UserPromptSubmit", session_id: CODEX_SESSION, cwd, prompt: queueCalls().at(-1)[4] });
 }
 
 // 11. 超长消息被拒绝。
@@ -337,7 +390,7 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 2, method: "tools/list" },
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_agents", arguments: {} } },
-    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "send_message", arguments: { to: CLAUDE_NAME, message: "来自 MCP" } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "send_message", arguments: { to: CLAUDE_NAME, summary: "MCP 摘要", message: "来自 MCP" } } },
     { jsonrpc: "2.0", id: 5, method: "nope" }
   ];
   const result = runCli(["mcp"], { input: `${requests.map((request) => JSON.stringify(request)).join("\n")}\n`, agent: codexAgent });
@@ -351,21 +404,33 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   assert.match(listText, new RegExp(String.raw`${CLAUDE_DISPLAY_PATTERN}  ·  Claude`, "u"));
   assert.doesNotMatch(listText.split("\n\n")[1], new RegExp(String.raw`${CODEX_NAME}`), "列表不应包含自己");
   assert.equal(byId[4].result.isError, undefined);
-  assert.match(byId[4].result.content[0].text, new RegExp(String.raw`已放入 ${CLAUDE_DISPLAY_PATTERN} 的信箱`, "u"));
+  assert.match(byId[4].result.content[0].text, new RegExp(String.raw`^cc-bridge · 发送消息提醒：MCP 摘要\n已放入 ${CLAUDE_DISPLAY_PATTERN} 的信箱`, "u"));
+  const sendTool = byId[2].result.tools.find((tool) => tool.name === "send_message");
+  assert.ok(sendTool.inputSchema.properties.summary, "send_message 应有 summary 参数");
+  assert.deepEqual(sendTool.inputSchema.required, ["to"], "summary 可选");
+  // 到信提醒的读取规则只写在会话级的说明里，不随每轮 hook 注入。
+  const noticeRule = /以“● cc-bridge · ”开头的输入是 CC Bridge 的到信提醒.*check_inbox/;
+  assert.match(byId[1].result.instructions, noticeRule);
+  assert.doesNotMatch(byId[1].result.instructions, /简短确认/);
+  assert.doesNotMatch(byId[2].result.tools.find((tool) => tool.name === "check_inbox").description, noticeRule, "同一条规则不在工具描述里重复");
   assert.equal(byId[5].error.code, -32601);
-  // "pet / 桌宠"别名：server instructions 与主要工具描述都要带上，且注明业务代码里的 pet 不算。
+  // "pet / 桌宠"别名：完整说明在 server instructions 和入口工具里各一份，且注明业务代码里的 pet 不算；其余主要工具只带关键词。
   assert.match(byId[1].result.instructions, /pet、桌宠、cc-pets/);
-  for (const name of ["list_agents", "send_message", "reserve_files"]) {
+  const aliasRule = /用 pet 发给 web.*业务代码里的 pet，不要调用本工具/;
+  for (const text of [byId[1].result.instructions, byId[2].result.tools.find((tool) => tool.name === "list_agents").description]) {
+    assert.match(text, aliasRule);
+  }
+  for (const name of ["send_message", "reserve_files"]) {
     const description = byId[2].result.tools.find((tool) => tool.name === name).description;
-    assert.match(description, /用 pet 发给 web/, `${name} 的描述应包含 pet 别名`);
-    assert.match(description, /业务代码里的 pet，不要调用本工具/, `${name} 的描述应排除业务代码里的 pet`);
+    assert.match(description, /“pet”“桌宠”/, `${name} 的描述应包含 pet 别名`);
+    assert.doesNotMatch(description, aliasRule, `${name} 的描述不重复完整说明`);
   }
 
   const inbox = runCli(["mcp"], {
     input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_inbox", arguments: {} } })}\n`,
     agent: claudeAgent
   });
-  assert.match(JSON.parse(inbox.stdout).result.content[0].text, /来自 MCP/);
+  assert.match(JSON.parse(inbox.stdout).result.content[0].text, /^\[cc-pets 来自协作会话\][^]*来自 MCP/);
 }
 
 // 13. 空闲订阅：Stop 后订阅者收到一次性通知（经 codex queue 投给 Codex 订阅者）。
@@ -379,8 +444,15 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   while (queueCalls().length === before && Date.now() - start < 10000) await new Promise((resolve) => setTimeout(resolve, 50));
   const notice = queueCalls().at(-1);
   assert.equal(notice[2], CODEX_SESSION);
-  assert.match(notice[4], /from=cc-pets/);
-  assert.match(notice[4], /空闲通知/);
+  assert.equal(notice[4], "● cc-bridge · cc-pets · 新消息提醒：对方已空闲");
+  const codexInbox = path.join(store.bridgeDirectory(), "inbox", CODEX_SESSION);
+  // 前面几步发给 Codex 的正文也还在它的信箱里（假 Codex 不会读）；这里只看系统发的那条。
+  const idle = jsonFiles(codexInbox).map((name) => readJson(path.join(codexInbox, name))).filter((message) => message.from?.system);
+  assert.equal(idle.length, 1);
+  assert.match(idle[0].body, /空闲通知/);
+  const idleContext = JSON.parse(hook("Codex", codexAgent, { hook_event_name: "UserPromptSubmit", session_id: CODEX_SESSION, cwd, prompt: notice[4] }).stdout).hookSpecificOutput.additionalContext;
+  assert.match(idleContext, /空闲通知/);
+  assert.doesNotMatch(idleContext, /send_message 把回信正文发给/);
   assert.equal(store.subscriptions(CLAUDE_SESSION).length, 0, "订阅应是一次性的");
   claimInboxQuietly();
 }
@@ -414,6 +486,100 @@ function claimInboxQuietly() {
   const result = runCli(["send", target.name, "再来一条"], { agent: claudeAgent });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /循环/);
+}
+
+// An overlapping --resume replaces the owner. A late Stop or SessionEnd from the
+// older terminal must preserve the new registration, title and undelivered inbox.
+{
+  const session = "overlapping-claude-resume";
+  const options = store.readBridgeOptions();
+  store.setBridgeEnabled(true, { ...options, tabTitle: true });
+  const oldToken = crypto.randomUUID(), newToken = crypto.randomUUID();
+  const older = fakeAgent("claude");
+  const newer = fakeAgent("claude");
+  const fire = (client, event, tty) => runCli(["hook"], {
+    input: JSON.stringify({ hook_event_name: event, session_id: session, cwd }),
+    agent: `Claude:${client.pid}`,
+    extraEnv: { CC_BRIDGE_HOOK: "Claude", CC_PETS_TERMINAL_TTY: tty,
+      CC_PETS_BRIDGE_TITLE_TOKEN: client === older ? oldToken : newToken }
+  });
+  fire(older, "SessionStart", "ttys041");
+  fire(newer, "UserPromptSubmit", "ttys042");
+  const message = { id: store.newMessageId(), to: { session }, body: "pending", status: "pending" };
+  store.enqueueInbox(message);
+  fire(older, "Stop", "ttys041");
+  fire(older, "SessionEnd", "ttys041");
+  assert.equal(store.readSession(session).pid, newer.pid);
+  assert.equal(store.readSession(session).tty, "ttys042");
+  assert.equal(store.readSession(session).status, "busy");
+  assert.equal(store.readSession(session).terminal.bridgeTitleToken, newToken);
+  assert.equal(readJson(path.join(store.bridgeDirectory(), "terminal-titles", newToken + ".json")).session, session);
+  assert.equal(store.pendingCount(session), 1);
+  fire(newer, "SessionEnd", "ttys042");
+  assert.equal(store.readSession(session), null);
+  store.setBridgeEnabled(true, options);
+}
+
+// Keep two real agy-named parents alive so ancestor detection and late hooks run as in two terminals.
+{
+  const session = "overlapping-agy-resume";
+  const start = (tty) => {
+    const payload = JSON.stringify({ conversationId: session, cwd, fullyIdle: true });
+    const child = spawn("/bin/sh", ["-c",
+      'while IFS= read -r event; do printf %s "$1" | "$2" --agy-hook "$event"; done',
+      "agy", payload, binary], {
+      argv0: path.join(root, "fake", "agy"), env: { ...env, CC_PETS_TERMINAL_TTY: tty },
+      stdio: ["pipe", "pipe", "inherit"]
+    });
+    children.push(child);
+    const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    return { child, async fire(event) {
+      child.stdin.write(event + "\n");
+      const reply = await replies.next();
+      assert.equal(reply.done, false);
+      return JSON.parse(reply.value);
+    } };
+  };
+  const first = start("ttys051");
+  await first.fire("SessionStart");
+  const second = start("ttys052");
+  await second.fire("SessionStart");
+  await second.fire("PreInvocation");
+  await first.fire("Stop");
+  await first.fire("PreInvocation");
+  assert.equal(store.readSession(session).hostPid, second.child.pid);
+  assert.equal(store.readSession(session).tty, "ttys052");
+  assert.equal(store.readSession(session).status, "busy");
+  await first.fire("SessionStart");
+  await second.fire("Stop");
+  assert.equal(store.readSession(session).hostPid, first.child.pid);
+  // 收信：界面上只露出一行到信提醒（userMessage），完整信封走 systemMessage。
+  const agyMessage = { id: "morderedzzz", inboxSequence: 1, from: { session: "agy-peer", name: "peer", provider: "Claude" },
+    to: { session, name: "agy", provider: "Antigravity" }, body: "agy 正文", summary: "agy 摘要", createdAt: Date.now(), status: "pending" };
+  store.writeReceipt(agyMessage);
+  store.enqueueInbox(agyMessage);
+  const later = { ...agyMessage, id: "morderedaaa", inboxSequence: 2, body: "agy 第二条", summary: "第二条" };
+  store.writeReceipt(later);
+  store.enqueueInbox(later);
+  const legacy = { ...agyMessage, id: "mzzlegacy", body: "legacy-body", summary: "legacy" };
+  delete legacy.inboxSequence;
+  store.writeReceipt(legacy);
+  store.enqueueInbox(legacy);
+  for (const entry of [legacy, agyMessage, later]) {
+    const steps = (await first.fire("PreInvocation")).injectSteps;
+    assert.deepEqual(steps.filter((step) => step.userMessage).map((step) => step.userMessage),
+      ["● cc-bridge · peer · 新消息提醒：" + entry.summary]);
+    const body = steps.find((step) => step.systemMessage).systemMessage.systemMessage;
+    assert.ok(body.endsWith("---\n" + entry.body));
+    assert.match(body, /send_message 把回信正文发给/);
+  }
+  // 回执在 hook 写完输出之后才收尾，等它落盘。
+  for (const started = Date.now(); store.readReceipt(agyMessage.id).status !== "delivered" && Date.now() - started < 5000;) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(store.readReceipt(agyMessage.id).status, "delivered");
+  first.child.stdin.end();
+  second.child.stdin.end();
 }
 
 // 16. SessionEnd：移出注册表，信箱里未投递的消息标记 undeliverable。
@@ -559,6 +725,9 @@ function claimInboxQuietly() {
   fs.writeFileSync(path.join(env.CC_PETS_HOME, "bus-enabled"), `${JSON.stringify({ codexApprove: ["list_agents"] })}\n`);
   const legacyHook = (provider, sub) => ({ type: "command", command: `CC_PETS_BUS_HOOK=${provider} '/n' '/old/scripts/bus/cli.mjs' ${sub}` });
   fs.writeFileSync(settingsPath, JSON.stringify({ hooks: {
+    FileChanged: [{ hooks: [{ type: "command", command: "CC_BRIDGE_HOOK=Claude '/old/cc-pets' bridge hook" },
+      { type: "command", command: "echo user-file-hook" }] }],
+    CwdChanged: [{ hooks: [{ type: "command", command: "CC_BRIDGE_HOOK=Claude '/old/cc-pets' bridge hook" }] }],
     Stop: [{ hooks: [legacyHook("Claude", "hook")] }, { hooks: [{ type: "command", command: "echo keep" }] }],
     UserPromptSubmit: [{ hooks: [{ ...legacyHook("Claude", "watch"), asyncRewake: true }] }]
   } }, null, 2));
@@ -575,6 +744,9 @@ function claimInboxQuietly() {
   assert.equal(commands(settingsPath).filter((command) => command.startsWith("CC_PETS_BUS_HOOK=")).length, 0);
   assert.equal(commands(settingsPath).filter((command) => command.startsWith("CC_BRIDGE_HOOK=")).length, 7);
   assert.ok(commands(settingsPath).includes("echo keep"));
+  const migrated = readJson(settingsPath).hooks;
+  assert.deepEqual(migrated.FileChanged[0].hooks.map((handler) => handler.command), ["echo user-file-hook"]);
+  assert.equal(migrated.CwdChanged, undefined);
   assert.equal(commands(hooksPath).filter((command) => command.startsWith("CC_PETS_BUS_HOOK=")).length, 0);
   const toml = fs.readFileSync(configPath, "utf8");
   assert.doesNotMatch(toml, /cc-pets-bus/);
@@ -789,15 +961,26 @@ exit 0
   const OTHER = "aaaaaaaa-aaaa-4bbb-8ccc-00000000000a";
   const RECIPIENT = "bbbbbbbb-aaaa-4bbb-8ccc-00000000000b";
 
-  // SessionStart 与 UserPromptSubmit 都把当前 session_id 注入上下文。
+  // SessionStart 把当前 session_id 注入上下文，之后的普通回合不再重复。
   const started = JSON.parse(hook("Codex", shared, { hook_event_name: "SessionStart", session_id: SHARED_A, cwd }).stdout);
   assert.equal(started.hookSpecificOutput.hookEventName, "SessionStart");
   assert.match(started.hookSpecificOutput.additionalContext, new RegExp(`session_id 是 ${SHARED_A}`));
   hook("Codex", shared, { hook_event_name: "SessionStart", session_id: SHARED_B, cwd });
   hook("Codex", `Codex:${otherHost.pid}`, { hook_event_name: "SessionStart", session_id: OTHER, cwd });
   hook("Claude", `Claude:${recipientHost.pid}`, { hook_event_name: "SessionStart", session_id: RECIPIENT, cwd });
-  const prompted = JSON.parse(hook("Codex", shared, { hook_event_name: "UserPromptSubmit", session_id: SHARED_B, cwd }).stdout);
-  assert.match(prompted.hookSpecificOutput.additionalContext, new RegExp(`session_id 是 ${SHARED_B}`));
+  const prompt = (session, agent) => hook("Codex", agent, { hook_event_name: "UserPromptSubmit", session_id: session, cwd }).stdout;
+  const identity = (session) => new RegExp(`session_id 是 ${session}`);
+  assert.equal(prompt(SHARED_B, shared), "");
+  // 压缩上下文会重新触发 SessionStart，身份要再给一次。
+  assert.match(hook("Codex", shared, { hook_event_name: "SessionStart", source: "compact", session_id: SHARED_B, cwd }).stdout, identity(SHARED_B));
+  // 中途才开启 Bridge 的会话没有经过 SessionStart：第一个回合补一次。
+  const LATE = "cccccccc-aaaa-4bbb-8ccc-00000000000c";
+  assert.match(prompt(LATE, shared), identity(LATE));
+  assert.equal(prompt(LATE, shared), "");
+  // 换了宿主进程，此前的上下文不一定还在。
+  assert.match(prompt(LATE, `Codex:${otherHost.pid}`), identity(LATE));
+  assert.equal(prompt(LATE, `Codex:${otherHost.pid}`), "");
+  hook("Codex", `Codex:${otherHost.pid}`, { hook_event_name: "SessionEnd", session_id: LATE, cwd });
   const recipientName = store.readSession(RECIPIENT).name;
 
   const call = (name, args, agent = shared) => JSON.parse(runCli(["mcp"], {
@@ -916,6 +1099,66 @@ exit 0
   assert.equal(runCli(["enable"]).status, 0);
   assert.equal(runCli(["disable"]).status, 0);
   assert.equal(fs.readFileSync(configPath, "utf8"), untouched, "没有管理块时不应改写文件");
+  store.setBridgeEnabled(true);
+}
+
+// 桌面授权在管理块之外，包括已被旧版写坏的重复表。走完整安装的两个原生命令。
+{
+  const config = path.join(env.CODEX_HOME, "config.toml");
+  const options = { codexApprove: ["list_agents", "send_message"], tabTitle: true, wake: false };
+  const extraEnv = { CC_BRIDGE_SKIP_MCP: "0", CLAUDE_REAL_BIN: path.join(root, "bin/claude-noop") };
+  const bridge = (...args) => {
+    const result = runCli(args, { extraEnv });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  const reinstall = () => {
+    const repair = spawnSync(binary, ["profile", "repair-all", "--pet-hooks-only"], {env: {...env, ...extraEnv}, encoding: "utf8"});
+    assert.equal(repair.status, 0, repair.stdout + repair.stderr);
+    bridge("refresh");
+  };
+  const rule = '[mcp_servers.cc-bridge.tools.send_message]\napproval_mode = "approve"';
+  const duplicate = '# <<< cc-bridge <<<\n\n# >>> cc-bridge >>>\n' + rule + '\n\n# <<< cc-bridge <<<\n';
+  const original = '# user comment\nmodel = "x"\n\n[mcp_servers.cc-bridge]\ncommand = "/old/cc-pets" # path\n' +
+    'args = [\n  "bridge", "mcp",\n]\n[mcp_servers.cc-bridge.env]\nKEEP = "用户设置"\n';
+  for (const fixture of [
+    original + rule + '\n' + duplicate,
+    `"mcp_servers".'cc-bridge'.tools.send_message.approval_mode = "prompt" # manual\n`,
+    'mcp_servers = { other = {command="keep"}, "cc-bridge" = {tools={send_message={approval_mode="prompt"}}} }\n'
+  ]) {
+    fs.writeFileSync(config, fixture, {mode: 0o600});
+    store.setBridgeEnabled(true, options);
+    reinstall();
+    const first = fs.readFileSync(config, "utf8");
+    assert.equal((first.match(/send_message/g) || []).length, 1, first);
+    assert.match(first, /list_agents/);
+    if (fixture.startsWith(original)) {
+      assert.ok(first.includes(rule));
+      assert.ok(first.includes('KEEP = "用户设置"'));
+      assert.ok(first.includes(' # path'));
+    } else assert.match(first, /"prompt"/);
+    const inode = fs.statSync(config, {bigint:true}).ino;
+    reinstall();
+    assert.equal(fs.readFileSync(config, "utf8"), first);
+    assert.equal(fs.statSync(config, {bigint:true}).ino, inode, "second install should skip writing");
+    assert.equal(store.readBridgeOptions().tabTitle, true);
+    bridge("disable");
+    const disabled = fs.readFileSync(config, "utf8");
+    assert.match(disabled, /send_message/);
+    assert.doesNotMatch(disabled, /list_agents/);
+    assert.match(disabled, /enabled\s*=\s*false/);
+    bridge("enable", "--codex-approve=list_agents,send_message", "--wake=off");
+    assert.doesNotMatch(fs.readFileSync(config, "utf8"), /enabled\s*=\s*false/);
+  }
+  fs.writeFileSync(config, '[mcp_servers.cc-bridge]\ncommand = "/previous/cc-pets"\nargs=["bridge","mcp"]\ndefault_tools_approval_mode = "prompt"\n');
+  bridge("refresh");
+  bridge("disable");
+  assert.match(fs.readFileSync(config, "utf8"), /default_tools_approval_mode = "prompt"/);
+  store.setBridgeEnabled(true, options);
+  const unrelatedConflict = '[projects.example]\ntrust_level="trusted"\n[projects.example]\n';
+  fs.writeFileSync(config, unrelatedConflict);
+  assert.equal(runCli(["refresh"], {extraEnv}).status, 1);
+  assert.equal(fs.readFileSync(config, "utf8"), unrelatedConflict, "invalid user TOML must be preserved");
+  fs.writeFileSync(config, 'model = "x"\n');
   store.setBridgeEnabled(true);
 }
 
@@ -1044,7 +1287,11 @@ exit 0
     return { agent: `Claude:${host.pid}`, session };
   });
   await Promise.all(editors.map(({ agent, session }) => new Promise((resolve, reject) => {
-    const child = spawn(binary, ["bridge", "hook"], { env: { ...env, CC_BRIDGE_AGENT: agent, CC_BRIDGE_HOOK: "Claude" }, stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(binary, ["bridge", "hook"], {
+      detached: true,
+      env: { ...env, CC_BRIDGE_AGENT: agent, CC_BRIDGE_HOOK: "Claude" },
+      stdio: ["pipe", "ignore", "ignore"]
+    });
     child.on("error", reject);
     child.on("close", resolve);
     child.stdin.end(JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: repo, tool_name: "Edit", tool_input: { file_path: "shared/a.ts" } }));
@@ -1108,6 +1355,8 @@ exit 0
     return runCli(["disable"], { extraEnv: { CC_BRIDGE_SKIP_MCP: "0" } });
   };
   for (const unrelated of [
+    '[mcp_servers.cc-bridge]\ncommand = "/usr/bin/other"\nargs = ["bridge","mcp"]\n',
+    '[[mcp_servers.cc-bridge.items]]\ncommand = "x"\n',
     '[projects."/Users/me/cc-bridge"]\ntrust_level = "trusted"\n',
     '[mcp_servers.my-cc-bridge-tools]\ncommand = "cc-bridge"\n',
     '[mcp_servers.other.env]\ncc-bridge = "1"\n',
@@ -1115,34 +1364,36 @@ exit 0
     'mcp_servers = { other = { cc-bridge = 1, note = "cc-bridge = 1" } }\n',
     // 单引号键是字面量，这里的 - 不是连字符。
     "['mcp_servers'.'cc\\u002dbridge']\ncommand = 'x'\n",
-    // 不合法的转义不解码，也就不等于 cc-bridge。
-    '["mcp_servers"."cc\\uZZZZbridge"]\ncommand = "x"\n'
   ]) {
     fs.writeFileSync(configPath, unrelated);
     const result = disableWithMcp();
     assert.equal(result.status, 0, `不应误报：${unrelated}\n${result.stdout}`);
+    assert.equal(fs.readFileSync(configPath, "utf8"), unrelated);
   }
-  // 假 codex 的 mcp remove 总是失败，所以“没能移除”的报错证明确实认出了声明。
+  const invalid = '["mcp_servers"."cc\\uZZZZbridge"]\ncommand = "x"\n';
+  fs.writeFileSync(configPath, invalid);
+  assert.equal(disableWithMcp().status, 1, "TOML 解析失败时中止");
+  assert.equal(fs.readFileSync(configPath, "utf8"), invalid);
+
   for (const declared of [
-    '["mcp_servers"."cc-bridge"]\ncommand = "x"\n',
-    '["mcp_servers"."cc\\u002dbridge"]\ncommand = "x"\n',
-    '["mcp_servers"."cc\\U0000002dbridge"]\ncommand = "x"\n',
-    '"mcp\\u005fservers".cc-bridge.command = "x"\n',
-    'mcp_servers = { "cc\\u002dbridge" = { command = "x" } }\n',
-    "[ 'mcp_servers' . cc-bridge ]\ncommand = 'x'\n",
-    '[["mcp_servers"."cc-bridge".items]]\ncommand = "x"\n',
-    '"mcp_servers".cc-bridge.command = "x"\n',
-    '"mcp_servers" = { "other" = {}, "cc-bridge" = { command = "x" } }\n',
-    '[mcp_servers.cc-bridge]\ncommand = "x"\n',
-    '[mcp_servers."cc-bridge"]\ncommand = "x"\n',
-    '[mcp_servers]\ncc-bridge = { command = "x" }\n',
-    'mcp_servers.cc-bridge.command = "x"\n',
-    'mcp_servers = { cc-bridge = { command = "x" } }\n'
+    '["mcp_servers"."cc-bridge"]\ncommand = "/old/cc-pets"\nargs = ["bridge","mcp"]\n',
+    '["mcp_servers"."cc\\u002dbridge"]\ncommand = "/old/cc-pets"\nargs = ["bridge","mcp"]\n',
+    '["mcp_servers"."cc\\U0000002dbridge"]\ncommand = "/old/cc-pets"\nargs = ["bridge","mcp"]\n',
+    '"mcp\\u005fservers".cc-bridge.command = "/old/cc-pets"\nmcp_servers.cc-bridge.args = ["bridge","mcp"]\n',
+    'mcp_servers = { "cc\\u002dbridge" = { command = "/old/cc-pets", args = ["bridge","mcp"] } }\n',
+    "[ 'mcp_servers' . cc-bridge ]\ncommand = '/old/cc-pets'\nargs=['bridge','mcp']\n",
+    '"mcp_servers".cc-bridge.command = "/old/cc-pets"\nmcp_servers.cc-bridge.args = ["bridge","mcp"]\n',
+    '"mcp_servers" = { "other" = {}, "cc-bridge" = { command = "/old/cc-pets", args = ["bridge","mcp"] } }\n',
+    '[mcp_servers.cc-bridge]\ncommand = "/old/cc-pets"\nargs = ["bridge","mcp"]\n',
+    '[mcp_servers."cc-bridge"]\ncommand = "/old/cc-pets"\nargs = ["bridge","mcp"]\n',
+    '[mcp_servers]\ncc-bridge = { command = "/old/cc-pets", args = ["bridge","mcp"] }\n',
+    'mcp_servers.cc-bridge.command = "/old/cc-pets"\nmcp_servers.cc-bridge.args = ["bridge","mcp"]\n',
+    'mcp_servers = { cc-bridge = { command = "/old/cc-pets", args = ["bridge","mcp"] } }\n'
   ]) {
     fs.writeFileSync(configPath, declared);
     const result = disableWithMcp();
-    assert.equal(result.status, 1, `应识别出声明：${declared}`);
-    assert.match(result.stdout, /cc-bridge/);
+    assert.equal(result.status, 0, `应原生移除声明：${declared}\n${result.stdout}`);
+    assert.doesNotMatch(fs.readFileSync(configPath, "utf8"), /cc-bridge|command|\\u00/, "已移除目标服务");
   }
   fs.writeFileSync(configPath, 'model = "x"\n');
   store.setBridgeEnabled(true);
@@ -1215,7 +1466,7 @@ exit 0
   assert.equal(scan(store.bridgeDirectory()), false, "送达后正文不应留在状态目录");
 }
 
-// 35. codex queue 超时：结果未知，消息进信箱兜底，并告诉发送方可能重复。明确失败时不这么说。
+// 35. codex queue 超时或失败：正文已先进信箱，只有这一份，不会重复投递。
 {
   const receiver = fakeAgent("codex");
   const sender = fakeAgent("claude");
@@ -1231,14 +1482,19 @@ exit 0
   const agent = `Claude:${sender.pid}`;
   const timedOut = runCli(["send", name, "超时的消息"], { agent, extraEnv: { CODEX_REAL_BIN: slowCodex, CC_BRIDGE_QUEUE_TIMEOUT_SECONDS: "0.2" } });
   assert.equal(timedOut.status, 0, timedOut.stderr);
-  assert.match(timedOut.stdout, /可能以相同的消息 id 到达两次/);
-  const uncertain = store.listReceipts().find((entry) => entry.uncertain === true);
-  assert.equal(uncertain.status, "pending");
-  assert.equal(store.pendingCount(RECEIVER), 1, "超时后仍要进信箱，不能丢");
+  assert.match(timedOut.stdout, /自动投递不可用/);
+  const slow = store.listReceipts().find((entry) => entry.to?.session === RECEIVER);
+  assert.equal(slow.status, "pending");
+  assert.equal(store.pendingCount(RECEIVER), 1, "超时后正文仍在信箱，不能丢");
   const failed = runCli(["send", name, "失败的消息"], { agent, extraEnv: { CODEX_REAL_BIN: failingCodex } });
   assert.equal(failed.status, 0, failed.stderr);
-  assert.doesNotMatch(failed.stdout, /到达两次/);
+  assert.match(failed.stdout, /自动投递不可用/);
   assert.equal(store.pendingCount(RECEIVER), 2);
+  const fallback = JSON.parse(hook("Codex", `Codex:${receiver.pid}`, {
+    hook_event_name: "UserPromptSubmit", session_id: RECEIVER, cwd, prompt: "继续"
+  }).stdout).hookSpecificOutput.additionalContext;
+  assert.match(fallback, /---\n超时的消息\n[^]*---\n失败的消息$/);
+  assert.equal(store.pendingCount(RECEIVER), 0);
 }
 
 // 36. release_files：不传 paths 才是全部释放，空数组什么都不释放。
@@ -1349,6 +1605,189 @@ exit 0
   while (!fs.existsSync(lock) && Date.now() - start < 5000) await new Promise((resolve) => setTimeout(resolve, 20));
   hook("Claude", `Claude:${host.pid}`, { hook_event_name: "SessionEnd", session_id: SESSION });
   assert.equal(await exited, 0, "SessionEnd 后 watcher 应退出");
+}
+
+// 41. Codex 积压多条：只排一条提醒，触发时一次带入全部正文，每条各显示一行；正文已被读走时停掉这一轮。
+{
+  const target = crypto.randomUUID(), source = crypto.randomUUID();
+  const recipient = `Codex:${fakeAgent("codex").pid}`, sender = `Claude:${fakeAgent("claude").pid}`;
+  hook("Codex", recipient, { hook_event_name: "SessionStart", session_id: target, cwd });
+  hook("Claude", sender, { hook_event_name: "SessionStart", session_id: source, cwd });
+  const name = store.readSession(target).name;
+  const animal = store.readSession(source).name.split(".").at(-1);
+  const line = (summary) => `● cc-bridge · ${animal} · 新消息提醒：${summary}`;
+  const prompt = (text) => ({ hook_event_name: "UserPromptSubmit", session_id: target, cwd, prompt: text });
+  const submit = (text) => JSON.parse(hook("Codex", recipient, prompt(text)).stdout);
+  const send = (summary, body, extraEnv = {}) => {
+    const result = runCli(["send", "--summary", summary, name, body], { agent: sender, extraEnv });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const inbox = () => JSON.parse(runCli(["mcp"], { agent: recipient, input: JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_inbox", arguments: {} }
+  }) + "\n" }).stdout).result.content[0].text;
+  const notices = () => queueCalls().filter((call) => call[2] === target).map((call) => call[4]);
+  const noticeCount = async (count) => {
+    for (const start = Date.now(); notices().length < count && Date.now() - start < 5000;)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(notices().length, count);
+  };
+  const petEvents = () => {
+    const log = fs.readdirSync(env.CC_PETS_STATE_DIR).find((file) => file.endsWith("-agent-events.ndjson"));
+    return log ? fs.readFileSync(path.join(env.CC_PETS_STATE_DIR, log), "utf8").trim().split("\n").map((entry) => JSON.parse(entry))
+      .filter((entry) => entry.session === target && entry.event === "UserPromptSubmit").length : 0;
+  };
+  const petHook = (text) => spawnSync(binary, ["--hook"], {
+    input: JSON.stringify(prompt(text)), detached: true, env: { ...env, CC_PETS_CODEX_AGENT_HOOK: "1", CC_BRIDGE_AGENT: recipient }
+  });
+
+  // 并发发送、摘要相同：到达顺序由信箱决定，只排一条提醒。
+  await Promise.all(["body-one", "body-two", "body-three"].map((body) => new Promise((resolve, reject) => {
+    const child = spawn(binary, ["bridge", "send", "--summary", "same", name, body], {
+      env: { ...env, CC_BRIDGE_AGENT: sender }, stdio: "ignore"
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => code === 0 ? resolve() : reject(new Error("send failed: " + code)));
+  })));
+  const entries = jsonFiles(path.join(store.bridgeDirectory(), "inbox", target))
+    .map((file) => readJson(path.join(store.bridgeDirectory(), "inbox", target, file)))
+    .sort((a, b) => a.inboxSequence - b.inboxSequence);
+  assert.deepEqual(entries.map((entry) => entry.inboxSequence), [1, 2, 3]);
+  assert.deepEqual(notices(), [line("same")]);
+  // 提醒能否开启回合由 bridge hook 决定，桌宠自己的 hook 不抢先记录。
+  petHook(notices()[0]);
+  assert.equal(petEvents(), 0);
+  const first = submit(notices()[0]);
+  assert.deepEqual(first.hookSpecificOutput.additionalContext.match(/body-\w+/g), entries.map((entry) => entry.body));
+  assert.equal(first.hookSpecificOutput.additionalContext.match(/非用户输入：/g).length, 1);
+  assert.equal(first.systemMessage, [line("same"), line("same")].join("\n"), "排队的那条已显示过，其余各一行");
+  assert.equal(petEvents(), 1);
+  assert.equal(store.readSession(target).status, "busy");
+  assert.equal(store.pendingCount(target), 0);
+
+  // 回合中途用 check_inbox 提前读走：提醒排在正文前面，过期提醒不再开启回合，也不留下忙碌状态。
+  send("early", "early-body");
+  await noticeCount(2);
+  const early = inbox();
+  assert.ok(early.startsWith(`${line("early")}\n\n[cc-pets 来自协作会话]`));
+  assert.ok(early.endsWith("---\nearly-body"));
+  hook("Codex", recipient, { hook_event_name: "Stop", session_id: target, cwd });
+  petHook(notices().at(-1));
+  assert.deepEqual(submit(notices().at(-1)), { continue: false });
+  assert.equal(store.readSession(target).status, "idle");
+  assert.equal(petEvents(), 1);
+  assert.deepEqual(submit(`cc-bridge · 新消息提醒：early [id=${entries[0].id}]`), { continue: false }, "升级前排队的提醒同样处理");
+
+  // 用户先输入：正文随这次输入带入，全部提醒都显示。普通输入不会被停掉，桌宠照常记录。
+  send("typed", "typed-body");
+  await noticeCount(3);
+  petHook("human input");
+  assert.equal(petEvents(), 2);
+  const typed = submit("human input");
+  assert.ok(typed.hookSpecificOutput.additionalContext.endsWith("---\ntyped-body"));
+  assert.equal(typed.systemMessage, line("typed"));
+  assert.equal(hook("Codex", recipient, prompt("human input")).stdout, "", "没有来信的普通输入不停掉，也不附加内容");
+
+  // 等不到信箱锁时不能当成过期提醒，否则未读消息会留在信箱里没人处理。
+  send("locked", "locked-body");
+  await noticeCount(4);
+  const guard = path.join(store.bridgeDirectory(), "locks", `inbox-${target}.pid.lock`);
+  const holder = spawn("/usr/bin/perl", ["-MFcntl=:flock", "-e",
+    'open(my $f, "+>>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; $| = 1; print "held\n"; sleep 60', guard], { stdio: ["ignore", "pipe", "inherit"] });
+  children.push(holder);
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  const recorded = petEvents();
+  assert.equal(hook("Codex", recipient, prompt(notices().at(-1))).stdout, "");
+  assert.equal(petEvents(), recorded + 1, "这一轮照常进行，桌宠也要记录");
+  holder.kill("SIGKILL");
+  await new Promise((resolve) => holder.once("exit", resolve));
+  assert.ok(submit(notices().at(-1)).hookSpecificOutput.additionalContext.endsWith("---\nlocked-body"));
+
+  // 总量超限时分批，剩下的另排一条提醒，不丢也不重复。
+  send("big-a", `A${"甲".repeat(2000)}`);
+  await noticeCount(5);
+  send("big-b", `B${"乙".repeat(2000)}`);
+  const batch = submit(notices().at(-1));
+  assert.match(batch.hookSpecificOutput.additionalContext, /A甲/);
+  assert.doesNotMatch(batch.hookSpecificOutput.additionalContext, /B乙/);
+  assert.equal(batch.systemMessage, undefined);
+  await noticeCount(6);
+  assert.equal(notices().at(-1), line("big-b"));
+  assert.match(submit(notices().at(-1)).hookSpecificOutput.additionalContext, /B乙/);
+  assert.equal(store.pendingCount(target), 0);
+
+  // 收发两端语言不同，也能认出已经显示过的那条提醒。
+  send("hello", "cross-locale", { CC_PETS_LANGUAGE: "en" });
+  await noticeCount(7);
+  assert.equal(notices().at(-1), `● cc-bridge · ${animal} · New message: hello`);
+  const english = submit(notices().at(-1));
+  assert.ok(english.hookSpecificOutput.additionalContext.endsWith("---\ncross-locale"));
+  assert.equal(english.systemMessage, undefined);
+}
+
+// App-managed Sidecar and PreInvocation use separate processes. A new arrival between
+// the external nudge and the hook must stay queued even when the two summaries match.
+{
+  const options = store.readBridgeOptions();
+  store.setBridgeEnabled(true, { ...options, antigravityApp: true });
+  const session = crypto.randomUUID();
+  const backend = path.join(root, "Antigravity.app/Contents/Resources/bin/language_server");
+  fs.mkdirSync(path.dirname(backend), { recursive: true });
+  fs.copyFileSync(process.execPath, backend, fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(backend, 0o755);
+  const notices = path.join(root, "app-notices");
+  const payload = path.join(root, "app-payload.json");
+  fs.writeFileSync(path.join(root, "bin/agentapi"), '#!/bin/sh\nprintf "%s\\n" "$3" >> "$NOTICE_LOG"\n', { mode: 0o755 });
+  const app = spawn(backend, ["--input-type=module", "-e", `
+    import { spawn, spawnSync } from "node:child_process";
+    import { createInterface } from "node:readline";
+    import { readFileSync } from "node:fs";
+    const [binary, payload] = process.argv.slice(1);
+    const sidecar = spawn(binary, ["bridge", "agy-app-sidecar"], { stdio: "ignore" });
+    for await (const event of createInterface({ input: process.stdin })) {
+      const result = spawnSync(binary, ["--agy-hook", event], { input: readFileSync(payload) });
+      process.stdout.write(result.stdout);
+    }
+    sidecar.kill();
+  `, binary, payload], { env: { ...env, PATH: path.join(root, "bin") + ":" + env.PATH,
+      NOTICE_LOG: notices, ANTIGRAVITY_EXECUTABLE_DATA_DIR: root }, stdio: ["pipe", "pipe", "inherit"] });
+  children.push(app);
+  const replies = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
+  const fire = async (event, lastUserInput = "") => {
+    writeState(payload, { conversationId: session, cwd, fullyIdle: true, lastUserInput });
+    app.stdin.write(event + "\n");
+    return JSON.parse((await replies.next()).value);
+  };
+  const send = (body) => {
+    const sender = fakeAgent("claude");
+    const agent = `Claude:${sender.pid}`;
+    hook("Claude", agent, { hook_event_name: "SessionStart", session_id: crypto.randomUUID(), cwd });
+    const result = runCli(["send", "--summary", "same", store.readSession(session).name, body], { agent });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const noticeAt = async (index) => {
+    for (const start = Date.now(); Date.now() - start < 7000;) {
+      const lines = fs.existsSync(notices) && fs.readFileSync(notices, "utf8").trim().split("\n");
+      if (lines[index]) return lines[index];
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail("Sidecar did not notify the next head");
+  };
+  await fire("SessionStart");
+  send("app-first");
+  const first = await noticeAt(0);
+  assert.match(first, /^● cc-bridge · [a-z0-9]+ · 新消息提醒：same$/);
+  send("app-second");
+  assert.equal((await fire("PreInvocation", "human input")).injectSteps, undefined);
+  const injected = await fire("PreInvocation", first);
+  assert.match(JSON.stringify(injected), /app-first/);
+  assert.doesNotMatch(JSON.stringify(injected), /app-second/);
+  assert.equal((await fire("PreInvocation", first)).injectSteps, undefined);
+  await fire("Stop");
+  const second = await noticeAt(1);
+  assert.notEqual(second, first);
+  assert.match(JSON.stringify(await fire("PreInvocation", second)), /app-second/);
+  app.stdin.end();
+  store.setBridgeEnabled(true, options);
 }
 
 console.log("bridge-harness: all passed");

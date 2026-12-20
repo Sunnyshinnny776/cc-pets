@@ -162,7 +162,7 @@ static double NiceStep(double peak) {
         }
         [rows addObject:@{@"title": L(@"Requests"), @"value": FormatCount(Count(counts, @"requests")), @"color": color}];
         if (Count(counts, @"background") > 0) {
-            [rows addObject:@{@"title": L(@"Background (breakdown unavailable)"),
+            [rows addObject:@{@"title": L(@"Background usage"),
                 @"value": CCPetsFormatTokens(Count(counts, @"background")), @"color": color}];
         }
     } else {

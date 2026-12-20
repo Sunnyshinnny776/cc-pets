@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 #import "CCPetsUIStyle.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -40,12 +41,14 @@ NSColor *CCPetsSelectionColor(void) { CACHED_COLOR(Dynamic(0x0e9db3, 0.13, 0x4fd
 NSColor *CCPetsRingTrackColor(void) { CACHED_COLOR(Dynamic(0xe3e7ee, 1, 0x343a42, 1)); }
 
 NSColor *CCPetsProviderColor(NSString *provider) {
-    static NSColor *claude, *codex;
+    static NSColor *claude, *codex, *antigravity;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         claude = Dynamic(0xc8643b, 1, 0xe07a50, 1);
         codex = Dynamic(0x3d4655, 1, 0xb9c2cf, 1);
+        antigravity = Dynamic(0x286fcb, 1, 0x71adff, 1);
     });
+    if ([provider.lowercaseString isEqualToString:@"antigravity"]) return antigravity;
     return [provider.lowercaseString isEqualToString:@"claude"] ? claude : codex;
 }
 
@@ -719,6 +722,26 @@ static void SpriteRowForState(NSString *state, NSInteger *row, NSInteger *lastFr
 }
 
 static const NSTimeInterval SpriteFrameInterval = 0.16;
+static NSString *const SpriteLoop = @"petPreviewLoop";
+
+// Only the sidebar and the overview use these frames. Keep one visible cycle
+// at the view's backing resolution, instead of unpacking each cell every tick.
+static id PreviewTile(CGImageRef tile, CGSize pixels) {
+    size_t w = CGImageGetWidth(tile), h = CGImageGetHeight(tile);
+    CGFloat scale = MAX(pixels.width / w, pixels.height / h);
+    if (scale <= 0 || scale >= 1) return (__bridge id)tile;
+    w = ceil(w * scale);
+    h = ceil(h * scale);
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, w, h, 8, 0, color, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(color);
+    if (!context) return (__bridge id)tile;
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, w, h), tile);
+    id image = CFBridgingRelease(CGBitmapContextCreateImage(context));
+    CGContextRelease(context);
+    return image ?: (__bridge id)tile;
+}
 
 @interface CCPetsSpriteView ()
 @property(nonatomic) CGImageRef sheetImage;
@@ -728,6 +751,8 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 @property(nonatomic) NSInteger lastFrame;
 @property(nonatomic) NSInteger frameIndex;
 @property(nonatomic) NSTimer *timer;
+@property(nonatomic) NSMutableArray *cycle;
+@property(nonatomic) BOOL looping;
 @end
 
 @implementation CCPetsSpriteView
@@ -760,7 +785,7 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
     self.sheet = sheet;
     self.rowCount = MAX((NSInteger)1, rowCount);
     if (_sheetImage) CGImageRelease(_sheetImage);
-    CGImageRef image = [sheet CGImageForProposedRect:NULL context:nil hints:nil];
+    CGImageRef image = PetHasFrameStore(sheet) ? NULL : [sheet CGImageForProposedRect:NULL context:nil hints:nil];
     _sheetImage = image ? CGImageRetain(image) : NULL;
     [self applyState];
 }
@@ -778,6 +803,7 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 }
 
 - (void)applyState {
+    [self stopLoop];
     NSInteger row = 0, lastFrame = 5;
     SpriteRowForState(self.state, &row, &lastFrame);
     if (row >= self.rowCount) {
@@ -792,27 +818,70 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 }
 
 - (void)showCurrentFrame {
-    if (!_sheetImage) {
+    CGImageRef frame = CopyPetFrame(self.sheet, self.rowCount, self.row, self.frameIndex);
+    BOOL packed = frame != NULL;
+    if (!frame && !_sheetImage) {
         self.layer.contents = nil;
         return;
     }
-    size_t width = CGImageGetWidth(_sheetImage), height = CGImageGetHeight(_sheetImage);
-    CGFloat cellWidth = width / 8.0, cellHeight = (CGFloat)height / self.rowCount;
-    // CGImage 坐标原点在左上角，行号从上往下数，正好不用翻转。
-    CGRect cell = CGRectIntegral(CGRectMake(self.frameIndex * cellWidth, self.row * cellHeight,
-        cellWidth, cellHeight));
-    CGImageRef frame = CGImageCreateWithImageInRect(_sheetImage, cell);
+    if (!frame) {
+        size_t width = CGImageGetWidth(_sheetImage), height = CGImageGetHeight(_sheetImage);
+        CGFloat cellWidth = width / 8.0, cellHeight = (CGFloat)height / self.rowCount;
+        // CGImage 坐标原点在左上角，行号从上往下数，正好不用翻转。
+        CGRect cell = CGRectIntegral(CGRectMake(self.frameIndex * cellWidth, self.row * cellHeight,
+            cellWidth, cellHeight));
+        frame = CGImageCreateWithImageInRect(_sheetImage, cell);
+    }
     [CATransaction begin];
     // 换 contents 默认有 0.25s 淡入，逐帧动画上会拖影。
     [CATransaction setDisableActions:YES];
-    self.layer.contents = (__bridge id)frame;
+    id contents = (__bridge id)frame;
+    if (frame && self.timer.isValid && (packed || self.rowCount == 1)) {
+        if (packed) contents = PreviewTile(frame, [self convertSizeToBacking:self.bounds.size]);
+        if (self.frameIndex == 0) self.cycle = [NSMutableArray array];
+        if (self.cycle.count == (NSUInteger)self.frameIndex) [self.cycle addObject:contents];
+    }
+    self.layer.contents = contents;
     [CATransaction commit];
     if (frame) CGImageRelease(frame);
 }
 
+- (void)stopLoop {
+    self.cycle = nil;
+    if (!self.looping) return;
+    self.looping = NO;
+    [self.layer removeAnimationForKey:SpriteLoop];
+}
+
+- (void)advanceFrame {
+    if (self.cycle.count == (NSUInteger)self.lastFrame + 1) {
+        CAKeyframeAnimation *loop = [CAKeyframeAnimation animationWithKeyPath:@"contents"];
+        loop.values = self.cycle;
+        NSMutableArray *times = [NSMutableArray arrayWithCapacity:self.cycle.count];
+        for (NSUInteger i = 0; i < self.cycle.count; i++) [times addObject:@((double)i / self.cycle.count)];
+        loop.keyTimes = times;
+        loop.calculationMode = kCAAnimationDiscrete;
+        loop.duration = self.cycle.count * SpriteFrameInterval;
+        loop.repeatCount = HUGE_VALF;
+        [self.layer addAnimation:loop forKey:SpriteLoop];
+        self.looping = YES;
+        self.cycle = nil;
+        [self.timer invalidate];
+        self.timer = nil;
+        return;
+    }
+    self.frameIndex = self.frameIndex >= self.lastFrame ? 0 : self.frameIndex + 1;
+    [self showCurrentFrame];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self applyState];
+}
+
 - (void)viewWillMoveToWindow:(NSWindow *)newWindow {
     [super viewWillMoveToWindow:newWindow];
-    for (NSNotificationName name in @[NSWindowDidMiniaturizeNotification,
+    for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidMiniaturizeNotification,
                                       NSWindowDidDeminiaturizeNotification, NSWindowWillCloseNotification]) {
         [NSNotificationCenter.defaultCenter removeObserver:self name:name object:nil];
     }
@@ -821,7 +890,7 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
     if (self.window) {
-        for (NSNotificationName name in @[NSWindowDidMiniaturizeNotification,
+        for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidMiniaturizeNotification,
                                           NSWindowDidDeminiaturizeNotification]) {
             [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateTimer)
                 name:name object:self.window];
@@ -833,6 +902,7 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    [self stopLoop];
     [self.timer invalidate];
     self.timer = nil;
 }
@@ -841,9 +911,10 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
 // 它在 Space / 全屏过渡期间会误报十几秒不可见，桌宠本体已经因此弃用（见 tests/test.sh）。
 - (void)updateTimer {
     BOOL visible = self.window.isVisible && !self.window.isMiniaturized;
-    BOOL shouldRun = visible && self.playing && _sheetImage && self.lastFrame > 0 &&
+    BOOL shouldRun = visible && self.playing && (_sheetImage || PetHasFrameStore(self.sheet)) && self.lastFrame > 0 &&
         !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    if (shouldRun == self.timer.isValid) return;
+    if (shouldRun == (self.timer.isValid || self.looping)) return;
+    [self stopLoop];
     [self.timer invalidate];
     self.timer = nil;
     if (!shouldRun) {
@@ -853,13 +924,11 @@ static const NSTimeInterval SpriteFrameInterval = 0.16;
     }
     __weak typeof(self) weakSelf = self;
     self.timer = [NSTimer timerWithTimeInterval:SpriteFrameInterval repeats:YES block:^(NSTimer *timer) {
-        CCPetsSpriteView *view = weakSelf;
-        if (!view) return;
-        view.frameIndex = view.frameIndex >= view.lastFrame ? 0 : view.frameIndex + 1;
-        [view showCurrentFrame];
+        [weakSelf advanceFrame];
     }];
     self.timer.tolerance = SpriteFrameInterval * 0.25;
     [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+    [self showCurrentFrame];
 }
 
 @end

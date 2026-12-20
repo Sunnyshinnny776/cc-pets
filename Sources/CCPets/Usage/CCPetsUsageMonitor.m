@@ -17,17 +17,22 @@
 // 会让桌宠窗口迟迟不出现、切换展示模式时整个界面卡死。
 @interface CCPetsUsageMonitor ()
 @property dispatch_queue_t queue;
+@property dispatch_queue_t antigravityQueue;
 @property CodexUsageReader *codexReader;
 @property CCPetsCodexRateLimitsReader *codexRateLimitsReader;
 @property ClaudeUsageReader *claudeReader;
-@property(readwrite) NSDictionary *codexUsage;
-@property(readwrite) NSDictionary *claudeUsage;
+@property(readwrite, copy) NSDictionary<NSString *, NSDictionary *> *usageByProvider;
+// Reader 内部仍使用具名入口，外部统一读取 usageByProvider。
+@property NSDictionary *codexUsage;
+@property NSDictionary *claudeUsage;
 @property(readwrite) NSDictionary<NSString *, NSDictionary *> *profileUsages;
 @property(readwrite) NSArray<NSDictionary *> *profiles;
 @property NSMutableDictionary<NSString *, ClaudeUsageReader *> *claudeProfileReaders;
 @property NSMutableDictionary<NSString *, CodexUsageReader *> *codexProfileReaders;
 @property NSMutableDictionary<NSString *, CCPetsCodexRateLimitsReader *> *codexProfileRateReaders;
 @property NSMutableDictionary<NSString *, NSDictionary *> *codexProfileLiveUsages;
+@property NSMutableDictionary<NSString *, NSDictionary *> *antigravityProfileUsages;
+@property NSMutableDictionary<NSString *, NSObject *> *antigravityPendingRequests;
 @property NSMutableDictionary<NSString *, NSString *> *profileReaderHomes;
 @property NSDictionary *codexLiveUsage;
 @property FSEventStreamRef codexStream;
@@ -35,6 +40,8 @@
 @property unsigned long long claudeSize;
 @property NSTimeInterval claudeModifiedAt;
 @property BOOL started;
+@property NSMutableDictionary<NSString *, NSNumber *> *lastActivityRefresh;
+@property NSArray *publishedSnapshot;
 - (void)publishChange;
 - (void)startClaudeSource;
 - (NSDictionary *)usageByApplyingLiveCodexUsage:(NSDictionary *)sessionUsage;
@@ -45,6 +52,12 @@
 // 窗口翻篇由 resets_at 兜底。只有"额度受限"标记有寿命——它没有窗口归属，实时查询连续
 // 失败时不能让一次旧的受限结论一直挂着。
 static const NSTimeInterval CodexLiveUsageTTL = 5 * 60.0;
+static const NSTimeInterval AntigravityQuotaUsageTTL = 5 * 60.0;
+
+static BOOL AntigravityHomeMatches(NSString *home, NSString *other) {
+    return [home.stringByStandardizingPath.stringByResolvingSymlinksInPath isEqualToString:
+        other.stringByStandardizingPath.stringByResolvingSymlinksInPath];
+}
 
 // 默认账号、自定义 Home、缓存恢复和实时回调共用同一条合并路径。
 // 用采样时间计龄，轮询旧缓存不会延长受限标记的寿命；窗口百分比仍按新旧快照择优。
@@ -132,11 +145,24 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
 }
 
 @implementation CCPetsUsageMonitor
+- (NSDictionary *)codexUsage { return self.usageByProvider[@"Codex"]; }
+- (NSDictionary *)claudeUsage { return self.usageByProvider[@"Claude"]; }
+- (void)setCodexUsage:(NSDictionary *)usage { [self setUsage:usage forProvider:@"Codex"]; }
+- (void)setClaudeUsage:(NSDictionary *)usage { [self setUsage:usage forProvider:@"Claude"]; }
+- (void)setUsage:(NSDictionary *)usage forProvider:(NSString *)name {
+    NSMutableDictionary *updated = [self.usageByProvider mutableCopy] ?: [NSMutableDictionary dictionary];
+    updated[name] = usage;
+    self.usageByProvider = updated;
+}
 - (instancetype)init {
     if ((self = [super init])) {
+        _usageByProvider = @{};
+        _lastActivityRefresh = [NSMutableDictionary dictionary];
         _queue = dispatch_queue_create("com.universewang.cc-pets.usage",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                 QOS_CLASS_UTILITY, 0));
+        _antigravityQueue = dispatch_queue_create("com.universewang.cc-pets.usage.antigravity",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         _codexReader = [CodexUsageReader new];
         _codexRateLimitsReader = [CCPetsCodexRateLimitsReader new];
         _claudeReader = [ClaudeUsageReader new];
@@ -144,6 +170,8 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
         _codexProfileReaders = [NSMutableDictionary dictionary];
         _codexProfileRateReaders = [NSMutableDictionary dictionary];
         _codexProfileLiveUsages = [NSMutableDictionary dictionary];
+        _antigravityProfileUsages = [NSMutableDictionary dictionary];
+        _antigravityPendingRequests = [NSMutableDictionary dictionary];
         _profileReaderHomes = [NSMutableDictionary dictionary];
         // 桌宠是唯一的常驻读取者，摘要缓存由它维护并落盘。
         _codexReader.persistsCache = YES;
@@ -173,11 +201,14 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
 // 回调交给主线程：下游全是 UI（面板重排、气泡定位、系统通知）。
 - (void)publishChange {
     [self syncDefaultProfileUsages];
-    void (^handler)(NSDictionary *, NSDictionary *) = self.changeHandler;
+    void (^handler)(NSDictionary<NSString *, NSDictionary *> *) = self.changeHandler;
     if (!handler) return;
-    NSDictionary *codex = self.codexUsage;
-    NSDictionary *claude = self.claudeUsage;
-    dispatch_async(dispatch_get_main_queue(), ^{ handler(codex, claude); });
+    NSDictionary<NSString *, NSDictionary *> *usages = self.usageByProvider;
+    // 日志里大部分新行都没有用量变化。完整刷新仍然更新采样时间及历史。
+    NSArray *snapshot = @[usages, self.profiles ?: @[], self.profileUsages ?: @{}];
+    if ([self.publishedSnapshot isEqual:snapshot]) return;
+    self.publishedSnapshot = snapshot;
+    dispatch_async(dispatch_get_main_queue(), ^{ handler(usages); });
 }
 
 // 默认账号的卡片读的是 profileUsages，但 FSEvents、statusline 监听和 App Server 回调
@@ -206,12 +237,68 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
     }
     if (changed) self.profileUsages = usages;
 }
+
+- (void)requestAntigravityUsageForProfile:(NSString *)profileID home:(NSString *)home {
+    if (self.antigravityPendingRequests[profileID]) return;
+    NSObject *request = [NSObject new];
+    self.antigravityPendingRequests[profileID] = request;
+    dispatch_queue_t destination = self.queue;
+    BOOL defaultCLI = AntigravityHomeMatches(home, DefaultAntigravityConfigDirectory());
+    BOOL includesApp = AntigravityHomeMatches(home, DefaultAntigravityAppConfigDirectory());
+    __weak typeof(self) weakSelf = self;
+    NSDictionary *previous = self.antigravityProfileUsages[profileID];
+    dispatch_async(self.antigravityQueue, ^{
+        NSDictionary *quota = AntigravityRateLimitsForConfigDirectory(home);
+        NSDictionary *effectiveQuota = quota;
+        if (!quota && !CCPetsAntigravityUsesGeminiAPI(home) && [previous[@"sampledAt"] isKindOfClass:NSNumber.class] &&
+            NSDate.date.timeIntervalSince1970 - [previous[@"sampledAt"] doubleValue] < AntigravityQuotaUsageTTL) {
+            effectiveQuota = UsageByRemovingExpiredQuotaWindows(previous);
+        }
+        NSDictionary *tokens = AntigravityTokenUsageForConfigDirectory(home, effectiveQuota);
+        NSDictionary *appTokens = includesApp && CCPetsAntigravityAppUsageAvailable()
+            ? AntigravityAppTokenUsageForConfigDirectory(home, effectiveQuota) : nil;
+        dispatch_async(destination, ^{
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.started ||
+                strongSelf.antigravityPendingRequests[profileID] != request) return;
+            [strongSelf.antigravityPendingRequests removeObjectForKey:profileID];
+            if (![strongSelf.profileReaderHomes[profileID] isEqualToString:home]) return;
+
+            NSMutableDictionary *snapshot = [effectiveQuota mutableCopy] ?: [NSMutableDictionary dictionary];
+            // 订阅卡展示账号合计，上方的 CLI 和 App 汇总仍分别读取各自的来源。
+            NSMutableDictionary *accountTokens = [tokens mutableCopy] ?: [NSMutableDictionary dictionary];
+            if ([appTokens[@"incomplete"] boolValue]) accountTokens[@"incomplete"] = @YES;
+            for (NSString *key in @[@"fiveHour", @"week"]) {
+                NSNumber *cliTotal = tokens[key][@"total_tokens"];
+                NSNumber *appTotal = appTokens[key][@"total_tokens"];
+                if (cliTotal || appTotal) {
+                    accountTokens[key] = @{@"total_tokens": @(cliTotal.unsignedLongLongValue + appTotal.unsignedLongLongValue)};
+                }
+            }
+            snapshot[@"tokenUsage"] = accountTokens.count ? accountTokens : nil;
+            snapshot[@"appTokenUsage"] = appTokens;
+            NSDictionary *usage = snapshot.count > 0 ? [snapshot copy] : nil;
+            strongSelf.antigravityProfileUsages[profileID] = usage;
+            NSMutableDictionary *updated = [strongSelf.profileUsages mutableCopy];
+            updated[profileID] = usage;
+            strongSelf.profileUsages = updated;
+            if (defaultCLI) [strongSelf setUsage:usage forProvider:@"Antigravity"];
+            if (includesApp) {
+                [strongSelf setUsage:appTokens ? @{@"tokenUsage": appTokens} : nil forProvider:@"Antigravity App"];
+            }
+            [strongSelf publishChange];
+        });
+    });
+}
+
 - (void)refreshProfileUsages {
     NSArray<NSDictionary *> *profiles = CCPetsProfiles();
     NSMutableDictionary<NSString *, NSDictionary *> *usages = [NSMutableDictionary dictionary];
     NSMutableSet<NSString *> *liveIDs = [NSMutableSet set];
     NSString *defaultClaude = DefaultClaudeConfigDirectory().stringByStandardizingPath;
     NSString *defaultCodex = DefaultCodexHomeDirectory().stringByStandardizingPath;
+    NSDictionary *defaultAntigravityUsage = nil;
+    NSDictionary *appTokens = nil;
     for (NSDictionary *profile in profiles) {
         NSString *profileID = profile[@"id"], *provider = profile[@"provider"];
         NSString *home = [profile[@"home"] stringByStandardizingPath];
@@ -224,6 +311,8 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
             [self.codexProfileRateReaders[profileID] stop];
             [self.codexProfileRateReaders removeObjectForKey:profileID];
             [self.codexProfileLiveUsages removeObjectForKey:profileID];
+            [self.antigravityProfileUsages removeObjectForKey:profileID];
+            [self.antigravityPendingRequests removeObjectForKey:profileID];
         }
         self.profileReaderHomes[profileID] = home;
         NSDictionary *usage = nil;
@@ -271,6 +360,11 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
                 }
                 [rateReader refresh];
             }
+        } else if ([provider isEqualToString:CCPetsProfileProviderAntigravity]) {
+            usage = self.antigravityProfileUsages[profileID];
+            if (AntigravityHomeMatches(home, DefaultAntigravityConfigDirectory())) defaultAntigravityUsage = usage;
+            if (AntigravityHomeMatches(home, DefaultAntigravityAppConfigDirectory())) appTokens = usage[@"appTokenUsage"];
+            [self requestAntigravityUsageForProfile:profileID home:home];
         }
         if (usage) usages[profileID] = usage;
     }
@@ -287,8 +381,13 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
         }
     }
     for (NSString *profileID in self.profileReaderHomes.allKeys.copy) {
-        if (![liveIDs containsObject:profileID]) [self.profileReaderHomes removeObjectForKey:profileID];
+        if ([liveIDs containsObject:profileID]) continue;
+        [self.profileReaderHomes removeObjectForKey:profileID];
+        [self.antigravityProfileUsages removeObjectForKey:profileID];
+        [self.antigravityPendingRequests removeObjectForKey:profileID];
     }
+    [self setUsage:defaultAntigravityUsage forProvider:@"Antigravity"];
+    [self setUsage:appTokens ? @{@"tokenUsage": appTokens} : nil forProvider:@"Antigravity App"];
     self.profiles = profiles;
     self.profileUsages = usages;
 }
@@ -375,6 +474,46 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
 - (void)refreshNow {
     dispatch_async(self.queue, ^{ [self refreshOnQueue]; });
 }
+// Hook 只证明发出事件的账号有活动。沿用 15 秒合并间隔，但不要连带启动
+// 其他账号的命令行查询或重扫它们的转录。手动刷新和定时兜底仍覆盖所有账号。
+- (void)refreshAfterActivityForProfile:(NSString *)profileID {
+    if (!profileID.length) return;
+    dispatch_async(self.queue, ^{
+        if (!self.started) return;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        NSNumber *previous = self.lastActivityRefresh[profileID];
+        if (previous && now - previous.doubleValue < 15) return;
+        for (NSDictionary *profile in self.profiles) {
+            if (![profile[@"id"] isEqual:profileID]) continue;
+            self.lastActivityRefresh[profileID] = @(now);
+            NSString *provider = profile[@"provider"];
+            NSString *home = self.profileReaderHomes[profileID];
+            if ([provider isEqual:CCPetsProfileProviderAntigravity]) {
+                if (home.length) [self requestAntigravityUsageForProfile:profileID home:home];
+                return;
+            }
+            NSMutableDictionary *updated = self.profileUsages.mutableCopy;
+            if ([provider isEqual:CCPetsProfileProviderCodex]) {
+                CodexUsageReader *reader = self.codexProfileReaders[profileID];
+                if (reader) {
+                    updated[profileID] = ApplyLiveCodexUsage([reader refreshWithFullDiscovery],
+                        self.codexProfileLiveUsages[profileID]);
+                    [self.codexProfileRateReaders[profileID] refresh];
+                } else {
+                    self.codexUsage = [self usageByApplyingLiveCodexUsage:[self.codexReader refreshWithFullDiscovery]];
+                    [self.codexRateLimitsReader refresh];
+                }
+            } else if ([provider isEqual:CCPetsProfileProviderClaude]) {
+                ClaudeUsageReader *reader = self.claudeProfileReaders[profileID];
+                if (reader) updated[profileID] = [reader refreshWithFullAggregation];
+                else self.claudeUsage = [self readClaudeUsageChanged:NO forcingAggregation:YES];
+            }
+            self.profileUsages = updated;
+            [self publishChange];
+            return;
+        }
+    });
+}
 - (void)refreshOnQueue {
     if (!self.started) return;
     CCPetsRefreshProfileAuthenticationModes(CCPetsProfiles());
@@ -387,6 +526,9 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
     self.claudeUsage = hasDefaultClaude
         ? [self readClaudeUsageChanged:NO forcingAggregation:YES] : nil;
     [self refreshProfileUsages];
+    [self.lastActivityRefresh removeAllObjects];
+    NSNumber *now = @(NSProcessInfo.processInfo.systemUptime);
+    for (NSString *profileID in self.profileReaderHomes) self.lastActivityRefresh[profileID] = now;
     if (hasDefaultCodex && !self.codexStream) [self startCodexStream];
     if (hasDefaultClaude && !self.claudeSource) [self startClaudeSource];
     if (!hasDefaultCodex && self.codexStream) {
@@ -399,6 +541,7 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
         dispatch_source_cancel(self.claudeSource);
         self.claudeSource = nil;
     }
+    self.publishedSnapshot = nil;
     [self publishChange];
 }
 // 同步收尾：退出时要保证事件源在进程消失之前真的停掉，而它们只能在读取队列上安全拆除。
@@ -424,6 +567,7 @@ static void CodexEventsCallback(ConstFSEventStreamRef streamRef,
         dispatch_source_cancel(self.claudeSource);
         self.claudeSource = nil;
     }
+    [self.antigravityPendingRequests removeAllObjects];
 }
 - (void)dealloc {
     [self stop];

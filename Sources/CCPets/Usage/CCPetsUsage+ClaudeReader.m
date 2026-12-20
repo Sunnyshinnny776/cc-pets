@@ -1,5 +1,6 @@
 #import "CCPetsUsage+Internal.h"
 #import "CCPetsPaths.h"
+#import <sys/stat.h>
 
 // MARK: - Claude Code 本地 Token 统计
 //
@@ -169,61 +170,78 @@ NSArray<NSURL *> *RecentClaudeTranscriptURLs(NSURL *projectsURL,
     return urls;
 }
 
-// 转录文件只追加（fork 走新文件），因此按 offset 追读即可，活跃会话每轮只解析新增字节。
-NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache) {
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path
-        error:nil];
-    unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
-    NSDictionary *cached = cache[url.path];
-    if (cached && [cached[@"v"] integerValue] != ClaudeRecordCacheVersion) cached = nil;
+static NSNumber *ClaudeFileMTime(const struct stat *info) {
+    return @(info->st_mtimespec.tv_sec * 1000000000LL + info->st_mtimespec.tv_nsec);
+}
+
+// 只解析打开时已有的字节，追加中的尾行留到下次从最后一个换行符续读。
+static BOOL RefreshClaudeFile(NSURL *url, NSMutableDictionary *cache, NSDictionary *cached) {
+    struct stat file;
+    if (stat(url.fileSystemRepresentation, &file) || !S_ISREG(file.st_mode)) return NO;
+    unsigned long long size = file.st_size;
     unsigned long long offset = [cached[@"offset"] unsignedLongLongValue];
-    // 这里可以直接原地追加：可变性由 MakeCachedRecordsMutable 在缓存读回时统一保证。
-    // 不要退回成 isKindOfClass:NSMutableData 判断——NSData 是类簇，落盘缓存解析出的
-    // 不可变 __NSCFData 对它同样返回 YES，据此原地 appendBytes 会写出界。详见该函数注释。
-    NSMutableData *records = [cached[@"records"] isKindOfClass:NSData.class]
-        ? (NSMutableData *)cached[@"records"] : nil;
-    if (!records || offset > size) {
-        // 首次读取，或文件被改写导致偏移失效，整篇重来。
+    // 兼容没有文件身份信息的 v2 缓存。文件轮转或被截短时不沿用旧偏移。
+    BOOL sameFile = !cached[@"inode"] || ([cached[@"inode"] isEqual:@(file.st_ino)] &&
+        [cached[@"device"] isEqual:@(file.st_dev)]);
+    NSNumber *modified = ClaudeFileMTime(&file);
+    if (!sameFile || offset > size ||
+        (offset == size && cached[@"mtime"] && ![cached[@"mtime"] isEqual:modified])) {
+        cached = nil;
         offset = 0;
-        records = [NSMutableData data];
     }
-    if (cached && offset == size) {
-        // 正常情况下 records 就是缓存里那一份，不必回写；只有上面因偏移失效重建过
-        // （文件被清空到 0 字节）才是新对象，这时写回去，免得下一轮又重建一遍。
-        if (records != cached[@"records"]) {
-            cache[url.path] = @{@"offset": @(offset), @"records": records,
-                                @"v": @(ClaudeRecordCacheVersion)};
-        }
-        return records;
-    }
+    if (cached && offset == size) return YES;
 
     NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-    if (!handle) return records;
-    [handle seekToFileOffset:offset];
-    NSData *fresh = [handle readDataToEndOfFile];
-    [handle closeFile];
+    if (!handle) return NO;
+    struct stat opened;
+    if (fstat(handle.fileDescriptor, &opened) || opened.st_ino != file.st_ino ||
+        opened.st_dev != file.st_dev || opened.st_size < file.st_size ||
+        (offset && ![handle seekToOffset:offset error:nil])) {
+        [handle closeFile];
+        return NO;
+    }
 
-    const uint8_t *bytes = fresh.bytes;
-    NSUInteger lineStart = 0;
-    NSUInteger consumed = 0;
-    for (NSUInteger index = 0; index < fresh.length; index++) {
-        if (bytes[index] != '\n') continue;
+    // 临时缓冲只保存新增的定长记录。读失败时不提交模型下标、记录或偏移。
+    NSMutableData *delta = [NSMutableData data];
+    NSMutableDictionary *models = [NSMutableDictionary dictionary];
+    if (cache[ClaudeModelTableKey]) models[ClaudeModelTableKey] = cache[ClaudeModelTableKey];
+    unsigned long long consumed = 0;
+    BOOL complete = ReadUsageLines(handle, size - offset, NO, ^(NSData *line) {
         ClaudeTokenRecord record = {0};
         NSString *model = nil;
-        if (index > lineStart && ClaudeRecordFromLine(
-                [fresh subdataWithRange:NSMakeRange(lineStart, index - lineStart)], &record, &model) &&
-            // <synthetic> 之类的占位模型是本地注入的消息，没有真实用量，不进统计。
-            !(model.length > 0 && IsPseudoModelName(model))) {
-            record.model = ClaudeModelIndex(cache, model);
-            [records appendBytes:&record length:sizeof(record)];
+        if (ClaudeRecordFromLine(line, &record, &model) && !(model.length && IsPseudoModelName(model))) {
+            record.model = ClaudeModelIndex(models, model);
+            [delta appendBytes:&record length:sizeof(record)];
         }
-        lineStart = index + 1;
-        consumed = lineStart;
-    }
-    // 只推进到最后一个换行符，未写完的尾行留到下一轮，避免把半行当成坏数据丢掉。
+    }, &consumed);
+    [handle closeFile];
+    struct stat after;
+    if (!complete || stat(url.fileSystemRepresentation, &after) || after.st_ino != file.st_ino ||
+        after.st_dev != file.st_dev || after.st_size < file.st_size ||
+        (after.st_size == file.st_size && ![ClaudeFileMTime(&after) isEqual:modified])) return NO;
+
+    // 从磁盘恢复的 records 由 MakeCachedRecordsMutable 转成可变副本。
+    NSMutableData *records = cached[@"records"];
+    if (!records) records = delta;
+    else if (delta.length) [records appendData:delta];
+    if (models[ClaudeModelTableKey]) cache[ClaudeModelTableKey] = models[ClaudeModelTableKey];
     cache[url.path] = @{@"offset": @(offset + consumed), @"records": records,
-                        @"v": @(ClaudeRecordCacheVersion)};
-    return records;
+        @"v": @(ClaudeRecordCacheVersion), @"device": @(file.st_dev), @"inode": @(file.st_ino),
+        @"mtime": modified};
+    return YES;
+}
+
+NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache, BOOL *incomplete) {
+    NSDictionary *cached = cache[url.path];
+    if (![cached[@"v"] isEqual:@(ClaudeRecordCacheVersion)] ||
+        ![cached[@"records"] isKindOfClass:NSData.class] ||
+        [cached[@"records"] length] % sizeof(ClaudeTokenRecord) ||
+        ![cached[@"offset"] isKindOfClass:NSNumber.class]) cached = nil;
+    if (!RefreshClaudeFile(url, cache, cached)) {
+        *incomplete = YES;
+        return cached[@"records"];
+    }
+    return cache[url.path][@"records"];
 }
 
 // 同一次请求会被拆成多行写入（thinking / text / tool_use 各一行），每行都带一份 usage
@@ -358,9 +376,10 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
     NSArray<NSURL *> *urls = RecentClaudeTranscriptURLs(self.projectsURL, earliest);
     NSMutableArray<NSData *> *recordSets = [NSMutableArray arrayWithCapacity:urls.count];
     NSMutableSet<NSString *> *livePaths = [NSMutableSet setWithCapacity:urls.count];
-    for (NSURL *url in urls) {
+    BOOL incomplete = NO;
+    for (NSURL *url in urls) @autoreleasepool {
         [livePaths addObject:url.path];
-        NSData *records = ClaudeRecordsForFile(url, self.recordCache);
+        NSData *records = ClaudeRecordsForFile(url, self.recordCache, &incomplete);
         if (records.length > 0) [recordSets addObject:records];
     }
     PruneClaudeRecordCache(self.recordCache, livePaths);
@@ -375,7 +394,7 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
     // 曲线同样铺满整个自然月，末尾没到的日子是 0。
     NSArray<NSDictionary *> *monthDaily = apiMode
         ? ClaudeDailyTokenSeries(recordSets, monthStart, monthCurveEnd) : @[];
-    if (buildsArchive) {
+    if (buildsArchive && !incomplete) {
         NSArray *previousDaily = ClaudeDailyTokenSeries(recordSets, previousMonthStart, monthStart);
         self.monthlyArchive[previousMonthKey] = @{ @"daily": previousDaily,
             @"totals": SummedDailyTokenSeries(previousDaily) };
@@ -385,7 +404,7 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
             SaveTokenSummaryCache(self.monthlyArchive, self.monthlyArchivePath);
         }
     }
-    return @{
+    NSDictionary *tokens = @{
         @"fiveHour": ClaudeTokenTotals(recordSets, fiveStart, fiveEnd),
         @"week": ClaudeTokenTotals(recordSets, weekStart, weekEnd),
         @"today": ClaudeTokenTotals(recordSets, todayStart, rollingEnd),
@@ -404,6 +423,10 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
         @"previousMonthComparableEndsAt": @(previousMonthEnd),
         @"source": @"local"
     };
+    if (!incomplete) return tokens;
+    NSMutableDictionary *partial = tokens.mutableCopy;
+    partial[@"incomplete"] = @YES;
+    return partial;
 }
 - (NSDictionary *)refresh {
     // 额度快照是 statusline hook 写出来的（见 RecordClaudeUsage）：第三方 statusline 注入不
