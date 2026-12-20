@@ -1,4 +1,20 @@
-# v2.6.0 发布准备
+# v2.6.0 发布状态
+
+2026-12-20 已从 `main` 正式发布 v2.6.0，发布结果见下方记录。发布范围包含 v2.5.0 之后合并的 PR #34、#35、#37、#38，以及发布准备 PR #39 和发布前的双语 README 隐私章节补充。
+
+## 正式发布与最终验证（2026-12-20）
+
+- PR #39 已合并，本地 `main` 快进至 `20f1eb93efea51eee3997a2ca24035894448c27e`。在该提交运行 `CC_PETS_STRICT=1 npm test`，全套通过，退出码 0，耗时 196.0 秒。同一提交的 [main CI](https://github.com/Sunnyshinnny776/cc-pets/actions/runs/50645610879) 通过。
+- 发版前补检发现双语 README 的隐私章节未说明 Antigravity 额度读取、Slack Token 的钥匙串存储和 PetDex 联网请求。对照源码补充后直接提交并推送到 `main`，提交为 `62f30a5cd361a8ce61af220fb3d0efc3f962894f`，未修改产品源码。
+- 在最终发布提交 `62f30a5` 重新运行严格回归，全套通过，退出码 0，耗时 127.2 秒。独立 runner 的 PPID=1，使用 Node 22.23.3 和 npm 11.12.1，真实事件流与 shim 污染检查通过。对应的 [main CI](https://github.com/Sunnyshinnny776/cc-pets/actions/runs/50646300302) 通过。
+- package、裸二进制、App 内二进制和两个 plist 版本字段均为 `2.6.0`，本地构建的裸二进制与 App 严格签名验证通过。封面右上角为 `v2.6.0`。已核对 116 个本地链接和 4 个 tag 链接的目标路径。
+- 已推送 annotated tag `v2.6.0`，指向上述发布提交。已发布 [CC Pets 2.6.0](https://github.com/Sunnyshinnny776/cc-pets/releases/tag/v2.6.0)，发布时间为 `2026-12-20T15:56:35Z`，为 Latest 正式版本，非 draft、非 prerelease。
+- GitHub Release 正文、raw.githubusercontent.com 与 jsDelivr 上的 tag 文件均和本地 `docs/release-notes-v2.6.0.md` 逐字节一致。用更新器解析函数读取线上正文，得到中英各三条要点，无截断或跨语言内容。
+- 未执行 npm 发布或本机安装，未构建正式签名的 npm 发布包。未人工验收真实 Slack 跨机收发与附件、Antigravity Sidecar、Rex 标签跳转、真实会话终端跳转或实际宠物制作。
+
+## 发布准备快照
+
+以下保留发布准备阶段的记录，其中「尚未发布」「未执行」等状态以当时为准。
 
 2026-12-20 在 `publish` 完成发布准备，版本材料及代码提交为 `a24cd0b`，尚未正式发布。准备前从 `94802fd` 快进 31 个提交至 `c0982495883d18d8ae9b2cea0732541a576cf7aa`，与当时的远端 `publish` 一致。以上一正式版 `v2.5.0` 为基线，核对 PR #34、#35、#37、#38 和预发布记录，版本从 `2.6.0-beta.19` 调整为 `2.6.0`。
 
@@ -30,7 +46,7 @@
 
 [会话列表](images/main-menu-sessions.png)和[桌宠工作室](images/main-menu-pet-studio.png)使用隔离环境中的 AppKit 页面和示例数据。
 
-## 交接
+## 交接（发布准备快照）
 
 以下记录截至推送前。推送和 PR 创建已获授权，实际结果以远端分支及 PR 记录为准。
 
