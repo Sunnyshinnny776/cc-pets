@@ -53,6 +53,9 @@ static NSString *SkillStatus(CCPetsStudioSkill *skill) {
     _clients = clients;
     _form = [[CCPetsFormBuilder alloc] initWithTitle:L(@"Pet") subtitle:@""];
     _form.subtitleLabel.hidden = YES;
+    [_form addView:CCPetsLabel(
+        L(@"Install the CC Pets skill. Paste a prompt in a new chat to create or edit a pet."),
+        12, NSFontWeightRegular, CCPetsSecondaryInkColor())];
     _card = [_form addGroupWithTitle:@"cc-pets-studio" rows:[self clientRows] footer:nil];
 
     NSArray *titles = @[L(@"Create a pet"), L(@"Upgrade a pet"), L(@"Add an animation"), L(@"Repair a pet")];
@@ -70,7 +73,7 @@ static NSString *SkillStatus(CCPetsStudioSkill *skill) {
         [rows addObject:[CCPetsFormBuilder rowWithTitle:titles[i] controls:@[copy]]];
     }
     [_form addGroupTitle:L(@"Prompts") note:nil
-        info:L(@"Install the skill, then paste a prompt into a new session in that client. New artwork requires image generation or your own images.")];
+        info:L(@"New artwork requires image generation or your own images.")];
     [_form addGroupWithTitle:nil rows:rows footer:nil];
     NSButton *open = [self button:L(@"Open folder") action:@selector(openWorkspace:) index:0];
     [_form addGroupWithTitle:nil rows:@[[CCPetsFormBuilder rowWithTitle:L(@"Studio workspace")
@@ -97,7 +100,7 @@ static NSString *SkillStatus(CCPetsStudioSkill *skill) {
             if (skill.state != CCPetsStudioAbsent)
                 [controls addObject:[self button:L(@"Uninstall…") action:@selector(uninstallSkill:) index:i]];
             if (skill.state != CCPetsStudioCurrent && skill.state != CCPetsStudioNewer) {
-                NSString *label = skill.state == CCPetsStudioAbsent ? L(@"Install") :
+                NSString *label = skill.state == CCPetsStudioAbsent ? L(@"Install Skill") :
                     skill.state == CCPetsStudioModified ? L(@"Restore…") : L(@"Update");
                 NSButton *button = [self button:label action:@selector(installSkill:) index:i];
                 button.enabled = skill.bundledVersion.length > 0;

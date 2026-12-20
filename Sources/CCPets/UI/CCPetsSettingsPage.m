@@ -648,7 +648,7 @@ static const NSUInteger PetPickerColumns = 4;
     [super loadView];
     self.form.subtitleLabel.hidden = YES;
     self.view = [[NSView alloc] initWithFrame:self.form.view.frame];
-    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets"), L(@"AI Studio")]
+    self.petTabs = [NSSegmentedControl segmentedControlWithLabels:@[L(@"Installed"), L(@"Discover Pets"), L(@"Pet Studio")]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePetTab:)];
     CCPetsApplyAccent(self.petTabs);
     [self displayForm:self.form];

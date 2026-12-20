@@ -185,6 +185,12 @@ int main(int argc, const char *argv[]) {
             @"自定义名字应原样保留");
         Check([CCBridgeSessionShortName(@{@"name": @"claude.", @"provider": @"Claude"}) isEqualToString:@"claude."] &&
             [CCBridgeSessionShortName(@{@"provider": @"Claude"}) isEqualToString:@""], @"去掉账号段后不能变空；没有名字返回空串");
+        NSDictionary *generated = @{@"name": @"work-acct.cc-pets.crab2", @"nameSource": @"generated"};
+        NSString *alias = CCBridgeSessionAnimalAlias(generated);
+        Check([CCBridgeSessionNickname(generated) isEqual:alias.length ? alias : @"crab2"], @"昵称只保留动物名和序号");
+        Check([CCBridgeSessionNickname(@{@"name": @"team.ui.crab", @"nameSource": @"custom"}) isEqual:@"team.ui.crab"]
+            && [CCBridgeSessionNickname(@{@"name": @"team.ui.crab"}) isEqual:@"team.ui.crab"], @"自定义名称和旧记录应保留所有段");
+        Check(!CCBridgeSessionNickname(nil).length, @"没有 Bridge 名称时不补造昵称");
         Check(CCBridgeSafeSessionId(@"../../evil") == nil && CCBridgeSafeSessionId(@"..") == nil, @"路径穿越的 session id 应拒绝");
         Check([CCBridgeSafeSessionId(@"11111111-aaaa-4bbb-8ccc-000000000001") length] > 0, @"UUID 应放行");
     }

@@ -41,6 +41,7 @@ NSNotificationName const CCPetsWorkbenchQuotasDidChangeNotification = @"CCPetsWo
         if (cwd.length > 0) session[@"projectName"] = cwd.lastPathComponent;
         if ([bridge[@"name"] isKindOfClass:NSString.class]) session[@"name"] = bridge[@"name"];
         session[@"displayName"] = CCBridgeSessionDisplayName(bridge);
+        if (bridge) session[@"nickname"] = CCBridgeSessionNickname(bridge);
         NSString *bridgeID = [self bridgeSessionIdForRecord:record];
         session[@"pendingMessages"] = bridgeID ? (pending[bridgeID] ?: @0) : @0;
         [sessions addObject:session];

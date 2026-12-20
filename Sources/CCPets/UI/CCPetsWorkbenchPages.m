@@ -472,10 +472,35 @@ static const CGFloat HeroExtraPadding = 15;
 
 #pragma mark - 会话
 
-// 会话名占剩余宽度；窄窗口下允许「当前在做」收窄，以保留可见的会话名。
-static const CGFloat SessionStateWidth = 92, SessionDoingWidth = 256, SessionTimeWidth = 72, SessionActionWidth = 82;
+@interface CCPetsWorktreeLabel : NSTextField
+@property(nonatomic, copy) NSString *fullName;
+@end
+
+@implementation CCPetsWorktreeLabel
+- (void)layout {
+    [super layout];
+    NSString *directory = self.fullName;
+    if (!directory.length) return;
+    // 保留能放下的最长完整词组。末词也放不下时由 AppKit 从左侧省略。
+    CGFloat width = NSWidth(self.bounds) - 4;
+    NSDictionary *attributes = @{NSFontAttributeName: self.font};
+    NSString *text = directory;
+    if ([text sizeWithAttributes:attributes].width > width) {
+        NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@"-_. "];
+        for (NSUInteger i = directory.length - 1; i > 0; i--) {
+            if (![separators characterIsMember:[directory characterAtIndex:i - 1]] ||
+                [separators characterIsMember:[directory characterAtIndex:i]]) continue;
+            NSString *suffix = [@"…" stringByAppendingString:[directory substringFromIndex:i]];
+            if ([suffix sizeWithAttributes:attributes].width > width) break;
+            text = suffix;
+        }
+    }
+    if (![self.stringValue isEqual:text]) self.stringValue = text;
+}
+@end
 
 @interface CCPetsSessionsPage ()
+@property(nonatomic) BOOL compactActions;
 @property(nonatomic) CCPetsFormBuilder *form;
 @property(nonatomic) NSTimer *timer;
 // 上一次渲染用的数据和相对时间。走表时没变就不重排，免得按钮在鼠标底下被换掉。
@@ -490,6 +515,15 @@ static const CGFloat SessionStateWidth = 92, SessionDoingWidth = 256, SessionTim
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dataDidChange:)
         name:CCPetsPetCardDidChangeNotification object:nil];
     [self render];
+}
+
+- (void)viewDidLayout {
+    [super viewDidLayout];
+    BOOL compact = NSWidth(self.view.bounds) < 640;
+    if (compact != self.compactActions) {
+        self.compactActions = compact;
+        [self render];
+    }
 }
 
 - (void)viewDidAppear {
@@ -526,7 +560,7 @@ static const CGFloat SessionStateWidth = 92, SessionDoingWidth = 256, SessionTim
     NSArray<NSDictionary *> *sessions = [source workbenchSessions] ?: @[];
     NSMutableArray<NSString *> *times = [NSMutableArray array];
     for (NSDictionary *session in sessions) [times addObject:RelativeTime([session[@"updatedAt"] doubleValue])];
-    NSArray *state = @[sessions, times];
+    NSArray *state = @[sessions, times, @(self.compactActions)];
     if ([state isEqual:self.renderedState]) return;
     self.renderedState = state;
     self.form.subtitleLabel.stringValue = sessions.count == 1 ? L(@"1 session online")
@@ -569,42 +603,62 @@ static const CGFloat SessionStateWidth = 92, SessionDoingWidth = 256, SessionTim
     return card;
 }
 
-// 五列：状态、会话、当前在做、最近活动、操作。cells 里 nil 的位置用空视图占位。
-- (NSView *)sessionRowWithCells:(NSArray<NSView *> *)cells height:(CGFloat)height {
+static NSStackView *SessionCell(NSTextField *primary, NSTextField *detail) {
+    NSStackView *cell = [NSStackView stackViewWithViews:@[primary, detail]];
+    cell.orientation = NSUserInterfaceLayoutOrientationVertical;
+    cell.alignment = NSLayoutAttributeLeading;
+    cell.spacing = 1;
+    for (NSTextField *label in @[primary, detail]) {
+        [label.widthAnchor constraintEqualToAnchor:cell.widthAnchor].active = YES;
+        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+            forOrientation:NSLayoutConstraintOrientationHorizontal];
+    }
+    return cell;
+}
+
+// 四个信息列共用表头的列宽，末尾另留终端跳转操作。
+- (NSView *)sessionRowWithCells:(NSArray<NSView *> *)cells height:(CGFloat)height
+                      stateWidth:(CGFloat)stateWidth {
     NSView *row = [NSView new];
     for (NSView *cell in cells) {
         cell.translatesAutoresizingMaskIntoConstraints = NO;
         [row addSubview:cell];
         [cell.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
     }
-    NSView *state = cells[0], *name = cells[1], *doing = cells[2], *time = cells[3], *action = cells[4];
-    NSLayoutConstraint *doingWidth = [doing.widthAnchor constraintEqualToConstant:SessionDoingWidth];
-    doingWidth.priority = NSLayoutPriorityRequired - 1;
+    NSView *state = cells[0], *name = cells[1], *worktree = cells[2], *doing = cells[3], *action = cells[4];
+    CGFloat gap = self.compactActions ? 8 : 10;
     [NSLayoutConstraint activateConstraints:@[
         [row.heightAnchor constraintEqualToConstant:height],
-        [state.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [name.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14 + SessionStateWidth + 12],
-        [doing.leadingAnchor constraintEqualToAnchor:name.trailingAnchor constant:12],
-        [name.widthAnchor constraintGreaterThanOrEqualToConstant:96],
-        doingWidth,
-        [time.leadingAnchor constraintEqualToAnchor:doing.trailingAnchor constant:12],
-        [time.widthAnchor constraintEqualToConstant:SessionTimeWidth],
-        [action.leadingAnchor constraintEqualToAnchor:time.trailingAnchor constant:12],
-        [action.widthAnchor constraintEqualToConstant:SessionActionWidth],
-        [action.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
+        [state.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:12],
+        [name.leadingAnchor constraintEqualToAnchor:state.leadingAnchor constant:stateWidth + gap],
+        [worktree.leadingAnchor constraintEqualToAnchor:name.trailingAnchor constant:gap],
+        [doing.leadingAnchor constraintEqualToAnchor:worktree.trailingAnchor constant:gap],
+        // 窄窗口优先保留会话短名；窗口拉宽时，工作目录分到最多新增空间。
+        [name.widthAnchor constraintEqualToAnchor:worktree.widthAnchor multiplier:0.5 constant:64],
+        [doing.widthAnchor constraintEqualToAnchor:worktree.widthAnchor multiplier:0.65 constant:6],
+        [action.leadingAnchor constraintEqualToAnchor:doing.trailingAnchor constant:gap],
+        [action.widthAnchor constraintEqualToConstant:self.compactActions ? 42 : 100],
+        [action.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-12],
     ]];
-    [state.trailingAnchor constraintLessThanOrEqualToAnchor:name.leadingAnchor constant:-8].active = YES;
     return row;
 }
 
 - (NSView *)sessionsTable:(NSArray<NSDictionary *> *)sessions {
     NSMutableArray<NSView *> *headerCells = [NSMutableArray array];
-    for (NSString *title in @[L(@"Status"), L(@"Session"), L(@"Doing"), L(@"Last Active"), @""]) {
-        NSTextField *label = CCPetsLabel(title, 11, NSFontWeightSemibold, CCPetsTertiaryInkColor());
-        [headerCells addObject:label];
+    for (NSString *title in @[L(@"Status"), L(@"Session"), L(@"Worktree"), L(@"Doing"), L(@"Action")]) {
+        [headerCells addObject:CCPetsLabel(title, 11, NSFontWeightSemibold, CCPetsTertiaryInkColor())];
     }
-    ((NSTextField *)headerCells[3]).alignment = NSTextAlignmentRight;
-    NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithObject:[self sessionRowWithCells:headerCells height:30]];
+    ((NSTextField *)headerCells.lastObject).alignment = NSTextAlignmentCenter;
+    NSMutableArray<NSView *> *chips = [NSMutableArray array];
+    CGFloat stateWidth = headerCells.firstObject.fittingSize.width;
+    for (NSDictionary *session in sessions) {
+        CCPetsChipView *chip = [[CCPetsChipView alloc] initWithText:session[@"status"]
+            kind:CCPetsStatusKindForAgentState(session[@"state"])];
+        stateWidth = MAX(stateWidth, ceil(chip.fittingSize.width));
+        [chips addObject:chip];
+    }
+    NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithObject:
+        [self sessionRowWithCells:headerCells height:30 stateWidth:stateWidth]];
     if (sessions.count == 0) {
         NSTextField *empty = CCPetsLabel(L(@"No sessions online."), 12, NSFontWeightRegular, CCPetsTertiaryInkColor());
         NSView *row = [NSView new];
@@ -617,61 +671,68 @@ static const CGFloat SessionStateWidth = 92, SessionDoingWidth = 256, SessionTim
         ]];
         [rows addObject:row];
     }
-    for (NSDictionary *session in sessions) {
-        NSString *state = session[@"state"];
-        BOOL approval = [state isEqualToString:@"approval"];
-        CCPetsChipView *chip = [[CCPetsChipView alloc] initWithText:session[@"status"]
-            kind:CCPetsStatusKindForAgentState(state)];
-        [chip.widthAnchor constraintLessThanOrEqualToConstant:SessionStateWidth].active = YES;
-
-        NSString *title = [session[@"displayName"] length] > 0 ? session[@"displayName"] : session[@"provider"];
+    for (NSUInteger i = 0; i < sessions.count; i++) {
+        NSDictionary *session = sessions[i];
+        BOOL approval = [session[@"state"] isEqualToString:@"approval"];
+        NSString *provider = session[@"provider"];
+        if ([provider isEqual:CCBridgeAntigravityProvider]) provider = @"Agy";
+        else if ([provider isEqual:CCBridgeAntigravityAppProvider]) provider = @"Agy App";
+        NSString *nickname = session[@"nickname"];
+        NSString *title = nickname.length ? [NSString stringWithFormat:@"%@ · %@", provider, nickname] : provider;
         NSTextField *name = CCPetsLabel(title, 13, NSFontWeightSemibold, CCPetsInkColor());
-        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:L(@"Local"), session[@"provider"], nil];
-        if ([session[@"terminal"] length] > 0) [parts addObject:session[@"terminal"]];
+        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:L(@"Local")];
+        NSString *terminal = session[@"terminal"];
+        if (terminal.length && [terminal caseInsensitiveCompare:session[@"provider"]] != NSOrderedSame)
+            [parts addObject:terminal];
         NSUInteger mail = [session[@"pendingMessages"] unsignedIntegerValue];
         if (mail > 0) [parts addObject:[NSString stringWithFormat:L(@"%lu waiting"), (unsigned long)mail]];
         NSTextField *detail = CCPetsLabel([parts componentsJoinedByString:@" · "], 11, NSFontWeightRegular,
             CCPetsTertiaryInkColor());
-        NSStackView *nameCell = [NSStackView stackViewWithViews:@[name, detail]];
-        nameCell.orientation = NSUserInterfaceLayoutOrientationVertical;
-        nameCell.alignment = NSLayoutAttributeLeading;
-        nameCell.spacing = 1;
-        [name.widthAnchor constraintEqualToAnchor:nameCell.widthAnchor].active = YES;
-        NSString *projectName = session[@"projectName"];
-        if (projectName.length > 0 && ![title containsString:projectName]) {
-            nameCell.toolTip = [NSString stringWithFormat:@"%@\n%@", title, projectName];
-        } else {
-            name.allowsExpansionToolTips = YES;
-        }
-        for (NSView *view in @[name, detail, nameCell]) {
-            [view setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                forOrientation:NSLayoutConstraintOrientationHorizontal];
-        }
+        NSStackView *nameCell = SessionCell(name, detail);
+        nameCell.toolTip = [session[@"displayName"] length] ? session[@"displayName"] : title;
+        detail.allowsExpansionToolTips = YES;
+
+        NSString *directory = session[@"projectName"];
+        CCPetsWorktreeLabel *worktree = [CCPetsWorktreeLabel labelWithString:directory.length ? directory : @"–"];
+        worktree.fullName = directory;
+        worktree.font = [NSFont systemFontOfSize:12];
+        worktree.textColor = directory.length ? CCPetsInkColor() : CCPetsTertiaryInkColor();
+        worktree.lineBreakMode = NSLineBreakByTruncatingHead;
+        worktree.toolTip = directory;
+        worktree.accessibilityLabel = directory;
+        [worktree setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+            forOrientation:NSLayoutConstraintOrientationHorizontal];
 
         NSString *tool = session[@"tool"];
         NSTextField *doing = CCPetsLabel(tool.length > 0 ? tool : @"–", 12, NSFontWeightRegular,
             tool.length > 0 ? CCPetsInkColor() : CCPetsTertiaryInkColor());
         if (tool.length > 0) doing.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
-        [doing setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-            forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-        NSTextField *time = CCPetsNumberLabel(RelativeTime([session[@"updatedAt"] doubleValue]), 12,
-            NSFontWeightRegular, approval ? CCPetsStatusColor(CCPetsStatusWarn) : CCPetsSecondaryInkColor());
-        time.alignment = NSTextAlignmentRight;
+        doing.toolTip = tool;
+        NSTextField *time = CCPetsNumberLabel(RelativeTime([session[@"updatedAt"] doubleValue]), 11,
+            NSFontWeightRegular, CCPetsTertiaryInkColor());
+        time.toolTip = L(@"Last Active");
+        NSStackView *doingCell = SessionCell(doing, time);
 
         NSString *sessionID = session[@"id"];
         NSView *actionCell = [NSView new];
         NSButton *jump = ActionButton(L(@"Go to Terminal"), approval, ^{
             [WorkbenchSource() focusWorkbenchSessionWithID:sessionID];
         });
+        if (self.compactActions) {
+            jump.toolTip = jump.title;
+            jump.accessibilityLabel = jump.title;
+            jump.image = [NSImage imageWithSystemSymbolName:@"terminal" accessibilityDescription:jump.title];
+            jump.imagePosition = NSImageOnly;
+        }
         jump.translatesAutoresizingMaskIntoConstraints = NO;
         [actionCell addSubview:jump];
         [NSLayoutConstraint activateConstraints:@[
-            [jump.trailingAnchor constraintEqualToAnchor:actionCell.trailingAnchor],
+            [jump.centerXAnchor constraintEqualToAnchor:actionCell.centerXAnchor],
             [jump.centerYAnchor constraintEqualToAnchor:actionCell.centerYAnchor],
             [actionCell.heightAnchor constraintEqualToAnchor:jump.heightAnchor],
         ]];
-        [rows addObject:[self sessionRowWithCells:@[chip, nameCell, doing, time, actionCell] height:50]];
+        [rows addObject:[self sessionRowWithCells:@[chips[i], nameCell, worktree, doingCell, actionCell]
+            height:50 stateWidth:stateWidth]];
     }
     return [self cardWithRows:rows];
 }

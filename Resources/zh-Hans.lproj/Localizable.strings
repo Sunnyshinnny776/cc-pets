@@ -748,7 +748,9 @@
 "Weekly left" = "本周剩余";
 "Status" = "状态";
 "Session" = "会话";
-"Doing" = "当前在做";
+"Worktree" = "工作目录";
+"Action" = "操作";
+"Doing" = "执行动作";
 "Last Active" = "最近活动";
 "%lu waiting" = "%lu 条待投递";
 "Go to Terminal" = "跳到终端";
@@ -1188,8 +1190,10 @@
 "Reply to: to=\"{name}\"" = "回信地址：to=\"{name}\"";
 "'<address>'" = "'<回信地址>'";
 
-/* 宠物 · AI 制作 */
-"AI Studio" = "AI 制作";
+/* 宠物 · 桌宠工作室 */
+"Pet Studio" = "桌宠工作室";
+"Install the CC Pets skill. Paste a prompt in a new chat to create or edit a pet." = "安装 CC Pets 自带的 Skill，将下方提示词粘贴到新会话，创建或优化桌宠。";
+"Install Skill" = "安装 Skill";
 "Check the skill status and try again." = "请检查 Skill 当前状态后重试。";
 "The bundled skill could not be verified." = "随附的 Skill 校验失败。";
 "Skill not installed" = "未安装 Skill";
@@ -1211,7 +1215,7 @@
 "Copy prompt" = "复制提示词";
 "Copy prompt for %@" = "复制“%@”提示词";
 "Prompts" = "提示词";
-"Install the skill, then paste a prompt into a new session in that client. New artwork requires image generation or your own images." = "安装 Skill 后，在对应客户端新开会话并粘贴提示词。制作新画面需要客户端支持生图，或由你提供图片。";
+"New artwork requires image generation or your own images." = "制作新画面需要客户端支持生图，或由你提供图片。";
 "Open folder" = "打开目录";
 "Studio workspace" = "制作工作空间";
 "Uninstall…" = "卸载…";

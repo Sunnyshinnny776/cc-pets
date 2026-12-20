@@ -471,6 +471,17 @@ NSString *CCBridgeSessionAnimalAlias(NSDictionary *session) {
     return alias ? [alias stringByAppendingString:[animal substringFromIndex:end]] : @"";
 }
 
+NSString *CCBridgeSessionNickname(NSDictionary *session) {
+    NSString *alias = CCBridgeSessionAnimalAlias(session);
+    if (alias.length > 0) return alias;
+    NSString *name = CCBridgeNormalizeSessionName(session[@"name"]);
+    if ([session[@"nameSource"] isEqual:@"generated"]) {
+        NSArray<NSString *> *parts = [name componentsSeparatedByString:@"."];
+        if (parts.count == 3) return parts.lastObject;
+    }
+    return name;
+}
+
 NSString *CCBridgeSessionDisplayName(NSDictionary *session) {
     NSString *name = StringValue(session[@"name"]) ?: @"";
     NSString *alias = CCBridgeSessionAnimalAlias(session);

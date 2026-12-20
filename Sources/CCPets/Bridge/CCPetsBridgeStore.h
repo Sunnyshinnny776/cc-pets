@@ -64,6 +64,8 @@ NSString *CCBridgeNormalizeSessionName(id value);
 NSString *CCBridgeSessionShortName(NSDictionary *session);
 // 中文界面下自动名称的动物别名；其他语言、自定义名称和旧记录返回空串。
 NSString *CCBridgeSessionAnimalAlias(NSDictionary *session);
+// 终端标签和会话列表共用的昵称，自动名称只显示动物名，手动名称保留完整内容。
+NSString *CCBridgeSessionNickname(NSDictionary *session);
 // 仅供展示，不可作为消息地址；原 name / ref 始终保持不变。
 NSString *CCBridgeSessionDisplayName(NSDictionary *session);
 // liveSessions 参数保留兼容；名字分配/改名在注册表锁内重新读取在线会话，避免使用过期快照。

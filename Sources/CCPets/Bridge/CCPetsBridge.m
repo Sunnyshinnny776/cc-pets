@@ -191,6 +191,9 @@ NSDictionary<NSString *, NSDictionary *> *CCBridgeSessions(void) {
         if (profileID.length > 0) entry[@"profileId"] = profileID;
         NSString *tty = BridgeSafeString(record[@"tty"], 32);
         if (tty.length > 0) entry[@"tty"] = tty;
+        // 工作台在事件缺少目录时使用此值，并统一通过 SanitizedWorkingDirectory 校验。
+        NSString *cwd = [record[@"cwd"] isKindOfClass:NSString.class] ? record[@"cwd"] : nil;
+        if (cwd.isAbsolutePath && cwd.length <= 1024) entry[@"cwd"] = cwd;
         sessions[session] = entry;
     }
     return sessions;

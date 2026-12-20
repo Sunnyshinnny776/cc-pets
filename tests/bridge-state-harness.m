@@ -62,7 +62,7 @@ int main(void) {
         NSString *sessions = [root stringByAppendingPathComponent:@"sessions"];
         NSNumber *justNow = @(NSDate.date.timeIntervalSince1970 * 1000.0);
         WriteJSON(sessions, @"s1.json", @{@"session": @"s1", @"name": @"web", @"ref": @"2a52f4",
-            @"provider": @"Claude", @"tty": @"ttys003", @"updatedAt": justNow});
+            @"provider": @"Claude", @"tty": @"ttys003", @"cwd": @"/tmp/项目 worktree", @"updatedAt": justNow});
         WriteJSON(sessions, @"s2.json", @{@"session": @"s2", @"name": @"api", @"ref": @"99f55e",
             @"provider": @"Codex", @"updatedAt": justNow});
         // 被手改的状态文件：名字里的非法字符应被滤掉，而不是原样进菜单。
@@ -81,6 +81,8 @@ int main(void) {
         NSDictionary *bridgeSessions = CCBridgeSessions();
         if (!Check(bridgeSessions.count == 3, [NSString stringWithFormat:@"应读到 3 个有效会话，实际 %@", bridgeSessions.allKeys])) return EXIT_FAILURE;
         if (!Check([bridgeSessions[@"s1"][@"tty"] isEqualToString:@"ttys003"], @"应带出 tty")) return EXIT_FAILURE;
+        if (!Check([bridgeSessions[@"s1"][@"cwd"] isEqual:@"/tmp/项目 worktree"] && !bridgeSessions[@"s2"][@"cwd"],
+                   @"工作目录保留中文和空格，缺失时不补造")) return EXIT_FAILURE;
         if (!Check(bridgeSessions[@"s2"][@"tty"] == nil, @"没有 tty 的会话不应伪造 tty")) return EXIT_FAILURE;
         if (!Check([bridgeSessions[@"s3"][@"name"] isEqualToString:@"badnamescript"], @"非法字符应被滤掉")) {
             return EXIT_FAILURE;

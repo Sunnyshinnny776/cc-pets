@@ -9,7 +9,8 @@
 
 // 本机在线会话，等审批的排最前，其余按最近活动倒序。每项：
 //   id（会话键，交回 focusWorkbenchSessionWithID: 用）、provider（Claude / Codex）、
-//   name（CC Bridge 里的会话名，没开 Bridge 时没有）、state（Agent 状态）、status（状态文字）、
+//   name（Bridge 原名）、displayName（完整显示名）、nickname（标签昵称）、projectName（工作目录末段）、
+//   state（Agent 状态）、status（状态文字）、
 //   tool（正在用的工具，可能为空）、terminal（终端名）、updatedAt（最近一条事件的时间戳）、
 //   pendingMessages（这个会话信箱里还没投递的消息数）。
 - (NSArray<NSDictionary *> *)workbenchSessions;

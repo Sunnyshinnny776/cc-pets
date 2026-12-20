@@ -1,24 +1,32 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.5.0：菜单栏模式、会话展示与 CC Bridge 可靠性改进">
+  <img src="docs/images/cover.png" alt="CC Pets v2.6.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
 </p>
 
 # CC Pets
 
 [English](./README.md) | 简体中文
 
-一个支持 Codex、Claude Code 和 Antigravity CLI 的 macOS 原生桌宠。可以独立启动，也会随已接入的 CLI 启动，
+一个支持 Codex、Claude Code 和 Antigravity（CLI 和 App）的 macOS 原生桌宠。可以独立启动，也会随已接入的 CLI 启动，
 显示会话状态、额度和本地 Token 用量。
 
-## v2.5.0 新功能
+## v2.6.0
 
-- **菜单栏模式**：保留桌宠、同时显示菜单栏或仅用菜单栏；查看会话与额度，
-  有待审批会话时可直接跳到对应终端。
-- **会话更清楚**：状态卡按会话区分，跟踪 Codex 桌面端的持久化聊天，
-  会话结束时清理状态，不误播完成动画。
-- **CC Bridge 可靠性**：逐次识别共享宿主上的调用者，改进并发文件预留和消息清理，
-  保留配置中不属于 Bridge 的内容。
+### 新功能
 
-完整改动见 [更新记录](./CHANGELOG.zh-CN.md) 和 [Release Note](./docs/release-notes-v2.5.0.md)。
+- **挑一只宠物，或自己做一只**。高清 ByteMochi 会眨眼、四处张望，闲久了还会打盹。
+  在「宠物」页预览 PetDex 社区宠物，或用「桌宠工作室」给自己的桌宠补动作。
+- **接入 Antigravity**。查看 CLI 和 App 的会话状态，分别统计 Token 用量，按账号查看 Gemini 订阅额度。
+- **跨 Mac 协作**。在「桥接 → 远程连接」配置 Slack 后，可以发现其他 Mac 上的在线会话，
+  互发消息和附件，在原线程里继续讨论。
+- **跳回 Rex**。点击状态卡回到本机会话，开启 Rex 的 Remote Control 后还可选中对应标签页。
+
+### bug 修复
+
+- 修复切换动画时偶发的闪退。
+- 修复处理低额度提醒时的闪退。
+- 修复 Codex 恢复会话后状态卡跳错终端的问题。
+
+详见[版本说明与升级提示](./docs/release-notes-v2.6.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 界面预览
 
@@ -77,7 +85,9 @@ cc-pets open general       # 还有 pet、accounts、alerts、diagnostics
   和**通用**（提醒、设置）。诊断放在最底下，有问题要处理时带角标。
 - **概览**：宠物和它此刻在做什么，今日总用量和输入、输出、缓存输入、请求数，诊断发现问题时的提醒，
   以及 Claude / Codex 的简洁账号卡片：订阅模式展示 5 小时和本周的剩余额度环、重置时间与本周节奏；API 模式展示本月调用、Token 总量，并补充日均调用及输入/输出 Token。数据与悬停面板同源。每个已登记账号独立显示一张卡片，两列排列；「查看诊断」位于名称后，仅在该账号确实有诊断问题时出现。暂未采集到额度不视为配置异常。
-- **会话**：此刻在线的 Agent 会话（等审批的置顶，每行可「跳到终端」）。
+- **会话**显示本机在线会话，等待审批的置顶。会话列显示「Codex · 昵称」等短名，悬停可查看完整会话名。Antigravity CLI 和 App 在列表中分别显示为 `Agy` 和 `Agy App`。
+  「工作目录」显示会话上报的当前目录名，过长时优先保留末尾完整词组，悬停可看全名。「执行动作」下方显示最近活动时间。
+  在「操作」列点击「跳到终端」可回到对应会话，窄窗口显示终端图标。
 - **桥接**：查看消息动态、配置 Slack 远程连接、调整会话行为、免审批和消息提醒。
 - **用量**统计本机 Claude Code、Codex、Antigravity CLI 和 Antigravity App 最近 7、30、90 天的 Token 用量。「全部」包含所有来源，Antigravity CLI 和 App 各有独立筛选。顶部和概览同一套五格：总用量
   （输入 + 缓存写 + 输出 + 缓存输入 + 后台用量）、输入、输出、缓存输入（附命中率）、请求数。本机 Codex SQLite 日志补充的后台用量仅计入总量，不推算 Token 明细。每日柱状图按模型分色堆叠，
@@ -268,9 +278,9 @@ Bedrock、Vertex、Foundry 模式会跳过 VPN 和出口地区检查。无法从
 v2 新增的最后两行用于十六向鼠标跟随；只在桌宠空闲时启用，拖动、悬停互动和
 Agent 状态动画会优先播放。
 
-### AI 制作
+### 桌宠工作室
 
-打开「主菜单 → 宠物 → AI 制作」，为需要的客户端点击「安装」，再到该客户端新开会话。
+打开「主菜单 → 宠物 → 桌宠工作室」，为需要的客户端点击「安装 Skill」，再到该客户端新开会话。
 选择创建新宠物、升级已有宠物、补充动作或修复素材，复制提示词并粘贴到会话里。
 可从同一页打开制作工作空间。制作新画面需要生图工具或自备图片。
 
@@ -288,7 +298,7 @@ CC Pets 随应用提供离线的 [cc-pets-studio](skills/cc-pets-studio/SKILL.md
 **制作宠物增强副本**。Studio 支持与 ByteMochi 相同的[分层待机](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作)，包括自然眨眼、眼神微动、部件偶发抖动和尾巴摆动。
 这些效果需要对应图层。旧版整身眨眼动作仍按日常动作播放。
 可以让 AI 按 Skill 指引制作，也可以直接使用原生 `cc-pets studio`，无需额外运行环境。
-在「AI 制作」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
+在「桌宠工作室」中更新已安装的旧版 Skill。以下示例使用随 App 安装的内置素材。
 
 ```sh
 sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
@@ -521,7 +531,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
 [CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code、Codex 和 Antigravity CLI 会话互发消息并预留文件。
 原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 启用 Sidecar 后支持自动唤醒。
 身份识别优先验证会话 ID；按 PID 回退时只接受唯一在线会话，共享宿主下身份不明确会拒绝操作。
-Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送和回复。
+Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送消息和附件，回复会回到原线程。
 多个 Codex 会话共用 app-server PID 时，Agent 在每次 MCP 调用中传入 Bridge hook 提供的当前 `session_id`。
 更新后需重新连接 MCP，以加载新的工具定义。
 
@@ -531,7 +541,7 @@ Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BR
 未确认的信箱消息可在异常退出后恢复。输出和确认之间崩溃时可能重复投递同一消息 ID；送达不代表已读或同意。
 关闭自动唤醒后，已运行的 watcher 也会停止主动取信；关闭 Bridge 后 CLI 拒绝发送、改名和收件。
 集成未能完整移除时会报错，可排除原因后重试。详细配置与投递边界见使用指南，修复列表见
-[未发布更新记录](./CHANGELOG.zh-CN.md#unreleased)。
+[更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 安装
 
@@ -890,7 +900,7 @@ cc-pets pet add boba --as 波霸
 
 #### 应用内发现宠物
 
-主窗口「宠物」页有「发现宠物」标签，不用命令行也能浏览、安装社区宠物：每页 25 只，可翻页和
+主菜单「宠物」页有「发现宠物」标签，不用命令行也能浏览、安装社区宠物：每页 25 只，可翻页和
 跳页，支持搜索、类型筛选（角色 / 生物 / 物件）和「隐藏已安装」。点卡片看动画预览；「使用」会把
 宠物下载到 `~/.cc-pets/pets/` 并直接换上，「仅安装」只下载。
 
@@ -934,7 +944,7 @@ PetDex 官方 CLI（`npx petdex install <slug>`）会把素材放在 `~/.petdex/
 - Agent Hooks 向当前用户的临时目录写入脱敏状态事件和额度缓存；事件可包含工作目录、Home 和转录路径，用于会话标签与生命周期跟踪，不包含转录正文。
 - 额度历史默认关闭；启用后只在本机保留最近 7 天的剩余比例快照。
 - 状态卡显示会话标签、状态及脱敏工具类别，悬停提示可显示完整会话名和工作目录；Agent 通知显示 Provider 和脱敏状态，不显示会话正文。
-- 项目不包含遥测服务，默认不上传会话内容、额度、凭据或使用统计。启用 Slack 适配器后，发给 Slack agent 的消息正文和发送方的 Bridge 名字、ref 会发布到配置的频道。电脑对端还会在该频道交换在线会话名单（名称、路由标识、Agent 类型及忙闲状态）。
+- 项目不包含遥测服务，默认不上传会话内容、额度、凭据或使用统计。启用 Slack 适配器后，发给 Slack agent 的消息正文和发送方的 Bridge 名字、ref 会发布到配置的频道。跨机附件也会上传到该频道，频道成员可见。电脑对端还会在该频道交换在线会话名单（名称、路由标识、Agent 类型及忙闲状态）。
 - 桌宠启动时及 CLI 再次唤起桌宠时会向 npm Registry 查询最新版本号（同一次运行内最多每 10 分钟一次）；仅在有新版本时再读取该版本 tag 中已提交的 Release Note，依次尝试 raw.githubusercontent.com、jsDelivr，最后回退到 GitHub Release API。请求不携带任何账号或使用数据。
 - 右键“退出桌宠”或执行 `cc-pets uninstall` 后，不会继续运行后台守护进程。
 - [CC Bridge](./CC_BRIDGE.zh-CN.md) 默认关闭；开启后，会话之间的消息正文会保存在当前用户的临时目录

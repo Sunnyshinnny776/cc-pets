@@ -1,26 +1,35 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.5.0: Menu bar mode, clearer sessions and CC Bridge reliability">
+  <img src="docs/images/cover.png" alt="CC Pets v2.6.0 with HD ByteMochi, Pet Studio, Antigravity and Slack messaging across Macs">
 </p>
 
 # CC Pets
 
 English | [简体中文](./README.zh-CN.md)
 
-A native macOS desktop pet for Codex, Claude Code, and Antigravity CLI. Launch CC Pets
+A native macOS desktop pet for Codex, Claude Code, and Antigravity (CLI and App). Launch CC Pets
 directly or start a supported CLI to see session activity, quota, and local token usage.
 
 > The app and CLI are available in English and Simplified Chinese (see [Language](#language)).
 
-## What's new in v2.5.0
+## v2.6.0
 
-- **Menu bar mode** — keep the pet, add a menu bar panel, or use the menu bar alone;
-  check sessions and quota, and jump straight to a terminal awaiting approval.
-- **Clearer sessions** — identify status cards by session, track persistent Codex
-  desktop chats, and clear ended sessions without replaying completion animations.
-- **CC Bridge reliability** — identify shared-host callers per tool call, improve
-  concurrent file reservations and message cleanup, and preserve unrelated config.
+### New features
 
-See the [changelog](./CHANGELOG.md) and [release notes](./docs/release-notes-v2.5.0.md) for the full list.
+- **Find a pet or make your own.** HD ByteMochi blinks, looks around and naps after a few quiet minutes.
+  Preview PetDex community pets on the Pet page or add a gesture to your own pet in Pet Studio.
+- **Track Antigravity sessions.** Check CLI and App activity, filter token usage by client
+  and see Gemini subscription quota for each account.
+- **Work across Macs.** Connect Slack under Bridge → Remote Connections to discover online
+  sessions on other Macs, exchange messages and files, and keep replies in the same thread.
+- **Return to Rex.** Click a status card to focus the local session. Enable Remote Control in Rex to select the tab as well.
+
+### Bug fixes
+
+- Fixed an intermittent crash when switching animations.
+- Fixed a crash when processing low-quota alerts.
+- Fixed status cards jumping to the wrong terminal after resuming a Codex session.
+
+See the [release notes and upgrade tips](./docs/release-notes-v2.6.0.md) and [full changelog](./CHANGELOG.md).
 
 ## Screenshots
 
@@ -214,7 +223,7 @@ Codex, and Antigravity CLI sessions exchange messages and reserve files. Antigra
 supports automatic wake-up when its Sidecar is enabled. Session IDs are validated;
 PID fallback is accepted only for a unique live session. Ambiguous shared-host identities
 are rejected rather than guessed. Codex delivery uses the recipient's Home.
-The optional [Slack adapter](./CC_BRIDGE.md#slack) supports Slack bots and discovers online sessions from Macs registered in a shared Slack channel. Address remote sessions with `computer/session`.
+The optional [Slack adapter](./CC_BRIDGE.md#slack) supports Slack bots and discovers online sessions from Macs registered in a shared Slack channel. Use `computer/session` to send messages and attachments. Replies stay in the original thread.
 For Codex sessions sharing an app-server PID, agents pass the current `session_id` from
 Bridge hook context on each MCP call. Reconnect MCP after updating to load the new tool definitions.
 
@@ -227,7 +236,7 @@ confirmation may repeat the same message ID; delivery does not mean the recipien
 read or accepted it. Turning off auto-wake also stops existing watchers from taking new
 messages. Disabling Bridge blocks CLI send, rename and inbox operations; incomplete
 integration removal returns an error and can be retried. See the guide for configuration
-and delivery details, and the [unreleased changelog](./CHANGELOG.md#unreleased) for fixes.
+and delivery details, and the [changelog](./CHANGELOG.md) for fixes.
 
 ## Commands
 
@@ -371,8 +380,10 @@ cc-pets open general       # also: pet, accounts, alerts, diagnostics
   fixed to API usage and cannot switch; subscription accounts can still choose either
   display. Unknown authentication keeps manual switching available. Detection runs in the
   background without retaining keys or authentication command output.
-- **Sessions** — the Agent sessions online right now (sessions waiting for
-  approval first, each with **Go to Terminal**).
+- **Sessions** lists local sessions with pending approvals first. Session shows the provider and nickname,
+  such as **Codex · otter**. The list abbreviates Antigravity CLI and App as **Agy** and **Agy App**. Worktree shows the current directory name, keeping complete trailing words when space is tight.
+  Hover over either name to see it in full. Doing shows the current tool with the last activity time below.
+  Under Action, click **Go to Terminal** (a terminal icon in narrow windows) to return to the session.
 - **Bridge** — recent message activity, Slack remote connections, session behavior, tool approvals and message alerts.
 - **Usage** — local Claude Code, Codex, Antigravity CLI, and Antigravity App token usage for the last 7, 30 or 90 days. The All view includes every source, and Antigravity CLI and App each have a separate filter. The same
   five numbers as the overview lead the page: total usage (input + cache write + output +
@@ -496,9 +507,9 @@ The first nine rows contain idle, right drag, left drag, right-side interaction,
 head, pocket, feet, click, and left-side interaction animations. The two v2 rows
 add 16-direction mouse tracking while idle.
 
-### AI Studio
+### Pet Studio
 
-Open **Main menu → Pet → AI Studio** and click **Install** for the client you use.
+Open **Main menu → Pet → Pet Studio** and click **Install Skill** for the client you use.
 Start a new session in that client and paste a prompt to create a pet, upgrade a
 pet, add an animation or repair artwork. The workspace also opens from this page.
 New artwork requires image generation or your own images.
@@ -519,7 +530,7 @@ Manual installations, pets and workspace files are preserved.
 Add aligned eye patches for natural blinking and optional gaze shifts, or separate parts for occasional twitches and tail swishes.
 Existing full-body blink clips remain random gestures until eye layers are added.
 Run the native `cc-pets studio` command directly or let your agent use the skill.
-Update older installations in AI Studio. The example uses the assets installed with the app.
+Update older installations in Pet Studio. The example uses the assets installed with the app.
 
 ```sh
 sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
@@ -727,7 +738,7 @@ external assets.
 - Hooks write redacted state events and quota cache files to the current user's temporary directory. Events may include working-directory, Home and transcript paths for session labels and lifecycle tracking, but not transcript contents.
 - Local quota history is disabled by default and retains seven days when enabled.
 - Status cards show session labels, state and redacted tool categories; tooltips may show the full session name and working directory. Agent notifications show provider and redacted status, without conversation content.
-- By default, CC Pets uploads no conversations, quotas, credentials, or usage statistics. CC Pets contains no telemetry. The optional Slack adapter posts messages addressed to Slack peers, including the sender’s Bridge name and ref, to their configured channels. Computer peers also exchange session names, routing identifiers, providers and busy/idle states.
+- By default, CC Pets uploads no conversations, quotas, credentials, or usage statistics. CC Pets contains no telemetry. The optional Slack adapter posts messages addressed to Slack peers, including the sender’s Bridge name and ref, to their configured channels. Attachments sent across Macs are uploaded to the channel and visible to its members. Computer peers also exchange session names, routing identifiers, providers and busy/idle states.
 - On launch, and when a CLI reopens the running pet, CC Pets asks the npm registry for the latest version (at most once every 10 minutes per run); only when a newer version exists does it read that version's committed release notes from the tag through raw.githubusercontent.com, then jsDelivr, with the GitHub Release API as a fallback. These requests carry no account or usage data.
 - Exiting the pet or running `cc-pets uninstall` leaves no background daemon running.
 - [CC Bridge](./CC_BRIDGE.md) is off by default. When enabled, messages between sessions are stored

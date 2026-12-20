@@ -97,6 +97,23 @@ static void CheckBridge(AppDelegate *app, NSString *root) {
     app.bridgeMonitor = nil;
 }
 
+static void CheckWorktreeLabel(void) {
+    for (NSString *suffix in @[@"cc-pets", @"payroll-preparation", @"cc pets", @"项目_开发"]) {
+        NSString *name = [@"long-workspace-directory-" stringByAppendingString:suffix];
+        NSString *expected = [@"…" stringByAppendingString:suffix];
+        NSTextField *label = [NSClassFromString(@"CCPetsWorktreeLabel") labelWithString:name];
+        label.font = [NSFont systemFontOfSize:12];
+        [label setValue:name forKey:@"fullName"];
+        CGFloat width = ceil([expected sizeWithAttributes:@{NSFontAttributeName: label.font}].width) + 6;
+        [label setFrameSize:NSMakeSize(width, 18)];
+        [label layoutSubtreeIfNeeded];
+        assert([label.stringValue isEqual:expected]);
+        [label setFrameSize:NSMakeSize(500, 18)];
+        [label layoutSubtreeIfNeeded];
+        assert([label.stringValue isEqual:name]);
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 2);
@@ -107,6 +124,7 @@ int main(int argc, char **argv) {
         assert(strip && CGImageGetWidth(strip) == 8 * 133 && CGImageGetHeight(strip) == 144);
         CGImageRelease(strip);
         CheckClock();
+        CheckWorktreeLabel();
         NSString *root = NSProcessInfo.processInfo.environment[@"CC_PETS_STATE_DIR"];
         assert(root.length && [root isEqual:PetStateDirectory()]);
         NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];

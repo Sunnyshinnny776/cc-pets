@@ -43,14 +43,7 @@ NSString *CCBridgeTerminalTitleNameForSession(NSString *sessionID, NSString *pro
     if (!CCBridgeTerminalTitleEnabled() || !CCBridgeSafeSessionId(sessionID)) return nil;
     NSDictionary *record = CCBridgeReadSession(sessionID);
     if (![record[@"provider"] isEqual:provider] || !CCBridgeSessionLive(record)) return nil;
-    NSString *alias = CCBridgeSessionAnimalAlias(record);
-    if (alias.length > 0) return alias;
-    NSString *name = CCBridgeNormalizeSessionName(record[@"name"]);
-    if ([record[@"nameSource"] isEqual:@"generated"]) {
-        NSArray<NSString *> *parts = [name componentsSeparatedByString:@"."];
-        if (parts.count == 3) return parts.lastObject;
-    }
-    return name;
+    return CCBridgeSessionNickname(record);
 }
 
 NSString *CCBridgeTerminalTitleName(NSString *provider, NSString *launchToken, pid_t childPID) {
