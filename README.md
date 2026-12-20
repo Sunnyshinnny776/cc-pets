@@ -496,6 +496,83 @@ The first nine rows contain idle, right drag, left drag, right-side interaction,
 head, pocket, feet, click, and left-side interaction animations. The two v2 rows
 add 16-direction mouse tracking while idle.
 
+### AI Studio
+
+Open **Main menu → Pet → AI Studio** and click **Install** for the client you use.
+Start a new session in that client and paste a prompt to create a pet, upgrade a
+pet, add an animation or repair artwork. The workspace also opens from this page.
+New artwork requires image generation or your own images.
+
+The app bundles [cc-pets-studio](skills/cc-pets-studio/SKILL.md) for offline
+installation. Each client is opt-in. App updates leave client installations
+alone. Use this page to check versions, update or uninstall a managed skill.
+Local edits are backed up to `~/.cc-pets/skill-backups/` after confirmation.
+Manual installations, pets and workspace files are preserved.
+
+| Client | Installation directory |
+|---|---|
+| [Codex CLI](https://developers.openai.com/codex/skills) | `~/.agents/skills/cc-pets-studio/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/cc-pets-studio/` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/gcli-migration/) | `~/.gemini/antigravity-cli/skills/cc-pets-studio/` |
+
+**Make an enhanced copy.** Studio supports the same [idle layers](skills/cc-pets-studio/references/hd-clips.md#眼睛与偶发动作) as ByteMochi.
+Add aligned eye patches for natural blinking and optional gaze shifts, or separate parts for occasional twitches and tail swishes.
+Existing full-body blink clips remain random gestures until eye layers are added.
+Run the native `cc-pets studio` command directly or let your agent use the skill.
+Update older installations in AI Studio. The example uses the assets installed with the app.
+
+```sh
+sheet="$HOME/Applications/CC Pets.app/Contents/Resources/BundledPets/ByteMochi"
+work="$(cc-pets studio workspace ByteMochi)"
+cc-pets studio inspect "$sheet" "$work/idle.png"
+cc-pets studio plan "$sheet" "$work/plan" --kind creature
+```
+
+ByteMochi already includes high-resolution artwork, layers and gestures. For layered pets, export the parts with
+`cc-pets studio inspect "$sheet" "$work/layers" --export-layers`. After editing, run
+`cc-pets studio repair "$sheet" "$work/package" --layers "$work/layers"` to preserve the other gestures and settings.
+
+For pets without layers, use the pet directory as the source and check the numbered poses in `idle.png` first.
+For a matching blink pair, run `cc-pets studio build "$sheet" "$work/package" --blink CLOSED OPEN`. Pass the closed
+frame followed by the matching open frame. Illustrations can use `--smooth`
+to change scaling. Review `preview.gif` in the new folder (original on the
+left) and check `idle-review.json` for motion between adjacent poses, including
+the loop seam. Choose one installation mode after review.
+
+- **Add** with `cc-pets studio install "$work/package" --mode add`. The new
+  name is the original name plus `-HD`. An existing destination stops installation.
+- **Replace** an installed external pet with `cc-pets studio install "$work/package" --mode replace`.
+  The installer moves the entire original directory to `backup-*/<name>/` in this run
+  before publishing the new version under the original name. It attempts to
+  restore the backup if publication fails.
+
+Only runtime files go into `~/.cc-pets/pets/`. Drafts and previews stay in
+`~/.cc-pets/workspace/<name>/<run>/`. The optional `cc-pet.json`
+is bound to the sheet's hash, so rebuild it after changing the image. Older
+versions ignore it.
+
+For a nonliving character, use `--kind machine`, `--kind object` or `--kind abstract`.
+These keep the original sprite animation and disable extra breathing, spontaneous
+glances, cursor tracking, multi-click emotions and landing squash. For a stationary
+object, add `--idle-frame 0` after checking that frame. Use `--track` to opt into
+existing v2 directions. Standby requires an explicit clip.
+
+The plan contains a reference sheet and a list of artwork to supply. The [asset guide](skills/cc-pets-studio/references/hd-clips.md)
+covers full row assembly, independent layers and optional standby, resume and accent clips.
+For [individual gestures](skills/cc-pets-studio/references/gestures.md) with
+weights and cooldowns, try `--kind humanoid --personality lazy --actions yawn stretch chin-rest` when planning.
+`--actions` replaces the default list. For a full build, the skill assesses each visible part,
+expression, gesture and state, including movements specific to the character.
+Use `plan` with options such as `--features blink gaze twitch twitch` to require a blink layer,
+gaze and two independent twitch layers. Pass the plan directory to `build --plan DIR` alongside
+the artwork. Studio rejects missing planned gestures and features. Review the previews for visual quality.
+
+Run `cc-pets studio budget "$work/package"` on a built package or an installed enhanced pet directory.
+Animation strips and idle layers share a 24-million-pixel budget, with a warning at 90% usage.
+Each strip and the combined layer atlas are limited to 12 million pixels each. The base sheet has a separate limit.
+Older clients may skip animations above 12 million pixels in total. New builds use JSON booleans for
+`scan`, `track`, `emotes` and `rigid`. The player also accepts 0 and 1 from older packages.
+
 ## Quota and local usage data
 
 Codex quota data comes from the official Codex App Server interface. CC Pets starts
@@ -577,7 +654,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown
 ## Pet assets
 
 This project does not operate an asset registry. The repository and npm package
-contain one original built-in asset, ByteMochi (`ByteMochi.webp`), distributed under the
+contain one original built-in pet, ByteMochi, distributed under the
 MIT License. All other assets are downloaded by the user to
 `~/.cc-pets/pets/<name>/` and are not part of this repository or npm package.
 

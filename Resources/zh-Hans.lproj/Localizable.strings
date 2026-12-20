@@ -666,7 +666,7 @@
 "Refusing to delete: {targetApp} isn't the CC Pets app (bundle ID mismatch)." = "拒绝删除：{targetApp} 不是 CC Pets 应用（Bundle ID 不匹配）。";
 "App removed: {targetApp}" = "已删除应用: {targetApp}";
 "App not installed: {targetApp}" = "未安装应用: {targetApp}";
-"Usage: cc-pets [command]\n\n  cc-pets                    Start the pet (prefers the copy installed in ~/Applications)\n  cc-pets install            Install or repair the shell / Claude Code / Codex integrations\n  cc-pets uninstall          Remove the integrations and restore the status line\n  cc-pets uninstall --purge  Also delete the app, app data and preferences (asks first; keeps pets and lines in ~/.cc-pets)\n  cc-pets uninstall-app      Only delete ~/Applications/CC Pets.app\n  cc-pets build              Rebuild\n  cc-pets clean              Clear caches (quit the pet first)\n  cc-pets doctor             Check the installation and integrations, with suggested fixes\n  cc-pets open [page]        Open the Main menu (pages: overview, sessions, bridge, usage, pet, accounts, alerts, general, diagnostics)\n  cc-pets paths [--json]     List where settings, caches and data live, and their sizes\n  cc-pets pet <command>      Manage pet sprites; see cc-pets pet help\n  cc-pets bridge <command>   CC Bridge cross-session messaging; see cc-pets bridge --help\n  cc-pets --status           Print the current Codex quota\n  cc-pets --history          Print quota history (JSON)\n  cc-pets --foreground       Run the pet in the foreground (for debugging)\n  cc-pets -v, --version      Show the version\n  cc-pets -h, --help         Show this help\n\ncodex-with-pet / claude-with-pet / agy-with-pet start the pet along with the CLI." = "用法：cc-pets [命令]\n\n  cc-pets                    启动桌宠（优先使用 ~/Applications 里安装的版本）\n  cc-pets install            安装或修复 shell / Claude Code / Codex 集成\n  cc-pets uninstall          移除集成并恢复 status line\n  cc-pets uninstall --purge  同时删除 App、应用数据和偏好（会先确认；保留 ~/.cc-pets 的素材与台词）\n  cc-pets uninstall-app      只删除 ~/Applications/CC Pets.app\n  cc-pets build              重新构建\n  cc-pets clean              清理缓存（需先退出桌宠）\n  cc-pets doctor             检查安装与各项集成是否正常，并给出修复建议\n  cc-pets open [页面]        打开主菜单（页面：overview、sessions、bridge、usage、pet、accounts、alerts、general、diagnostics）\n  cc-pets paths [--json]     列出配置、缓存与数据的存放位置和大小\n  cc-pets pet <命令>         管理桌宠素材，详见 cc-pets pet help\n  cc-pets bridge <命令>      CC Bridge 跨会话消息，详见 cc-pets bridge --help\n  cc-pets --status           输出 Codex 当前额度\n  cc-pets --history          输出额度历史（JSON）\n  cc-pets --foreground       在前台运行桌宠（调试用）\n  cc-pets -v, --version      显示版本\n  cc-pets -h, --help         显示本帮助\n\ncodex-with-pet / claude-with-pet / agy-with-pet 会在启动 CLI 的同时拉起桌宠。";
+"Usage: cc-pets [command]\n\n  cc-pets                    Start the pet (prefers the copy installed in ~/Applications)\n  cc-pets install            Install or repair the shell / Claude Code / Codex integrations\n  cc-pets uninstall          Remove the integrations and restore the status line\n  cc-pets uninstall --purge  Also delete the app, app data and preferences (asks first; keeps pets and lines in ~/.cc-pets)\n  cc-pets uninstall-app      Only delete ~/Applications/CC Pets.app\n  cc-pets build              Rebuild\n  cc-pets clean              Clear caches (quit the pet first)\n  cc-pets doctor             Check the installation and integrations, with suggested fixes\n  cc-pets open [page]        Open the Main menu (pages: overview, sessions, bridge, usage, pet, accounts, alerts, general, diagnostics)\n  cc-pets paths [--json]     List where settings, caches and data live, and their sizes\n  cc-pets pet <command>      Manage pet sprites; see cc-pets pet help\n  cc-pets studio <command>   Create and edit pet assets with the native Studio CLI\n  cc-pets bridge <command>   CC Bridge cross-session messaging; see cc-pets bridge --help\n  cc-pets --status           Print the current Codex quota\n  cc-pets --history          Print quota history (JSON)\n  cc-pets --foreground       Run the pet in the foreground (for debugging)\n  cc-pets -v, --version      Show the version\n  cc-pets -h, --help         Show this help\n\ncodex-with-pet / claude-with-pet / agy-with-pet start the pet along with the CLI." = "用法：cc-pets [命令]\n\n  cc-pets                    启动桌宠（优先使用 ~/Applications 里安装的版本）\n  cc-pets install            安装或修复 shell / Claude Code / Codex 集成\n  cc-pets uninstall          移除集成并恢复 status line\n  cc-pets uninstall --purge  同时删除 App、应用数据和偏好（会先确认；保留 ~/.cc-pets 的素材与台词）\n  cc-pets uninstall-app      只删除 ~/Applications/CC Pets.app\n  cc-pets build              重新构建\n  cc-pets clean              清理缓存（需先退出桌宠）\n  cc-pets doctor             检查安装与各项集成是否正常，并给出修复建议\n  cc-pets open [页面]        打开主菜单（页面：overview、sessions、bridge、usage、pet、accounts、alerts、general、diagnostics）\n  cc-pets paths [--json]     列出配置、缓存与数据的存放位置和大小\n  cc-pets pet <命令>         管理桌宠素材，详见 cc-pets pet help\n  cc-pets studio <命令>      使用原生 Studio 工具制作和编辑桌宠素材\n  cc-pets bridge <命令>      CC Bridge 跨会话消息，详见 cc-pets bridge --help\n  cc-pets --status           输出 Codex 当前额度\n  cc-pets --history          输出额度历史（JSON）\n  cc-pets --foreground       在前台运行桌宠（调试用）\n  cc-pets -v, --version      显示版本\n  cc-pets -h, --help         显示本帮助\n\ncodex-with-pet / claude-with-pet / agy-with-pet 会在启动 CLI 的同时拉起桌宠。";
 "Main menu" = "主菜单";
 "Settings…" = "设置…";
 "Window" = "窗口";
@@ -1187,3 +1187,43 @@
 "To reply to a message, send the reply body via the cc-bridge send_message tool to the address in its “Reply to” line. If sending fails, report the failure. Informational notices need no reply." = "如果决定答复某条消息，用 cc-bridge 的 send_message 把回信正文发给该条“回信地址”里的地址。发送失败则说明失败。纯通知无需回信。";
 "Reply to: to=\"{name}\"" = "回信地址：to=\"{name}\"";
 "'<address>'" = "'<回信地址>'";
+
+/* 宠物 · AI 制作 */
+"AI Studio" = "AI 制作";
+"Check the skill status and try again." = "请检查 Skill 当前状态后重试。";
+"The bundled skill could not be verified." = "随附的 Skill 校验失败。";
+"Skill not installed" = "未安装 Skill";
+"Client not detected" = "未检测到客户端";
+"Managed outside CC Pets" = "由其他方式安装";
+"v%@ · Locally modified" = "v%@ · 本地已修改";
+"v%@ · Update available" = "v%@ · 有更新";
+"v%@ · Newer than bundled" = "v%@ · 高于内置版本";
+"v%@ · Installed" = "v%@ · 已安装";
+"Skill unavailable" = "Skill 不可用";
+"Create a pet" = "创建新宠物";
+"Upgrade a pet" = "升级已有宠物";
+"Add an animation" = "补充宠物动作";
+"Repair a pet" = "修复宠物素材";
+"Use cc-pets-studio to create an original desktop pet. Ask about my idea and style, then show me a preview before installing." = "请使用 cc-pets-studio 创建原创桌宠。先确认我的创意和画风，制作完成后给我看预览，确认后再安装。";
+"Use cc-pets-studio to upgrade an installed pet. Let me choose one, keep its identity and show a preview before installation." = "请使用 cc-pets-studio 升级已有桌宠。先让我选择宠物，保留角色特征，展示预览后让我选择仅新增或备份后覆盖。";
+"Use cc-pets-studio to add an animation. Ask which pet and action I want, preserve existing artwork and settings, and show a preview." = "请使用 cc-pets-studio 补充宠物动作。先让我选择宠物和动作，保留现有素材和配置，做好后展示预览。";
+"Use cc-pets-studio to diagnose and repair a pet. Ask which pet and issue to check. Preserve unrelated animations and show the result before installation." = "请使用 cc-pets-studio 帮我检查并修复桌宠。先确认目标宠物和问题，只修复有问题的素材，展示预览后再安装。";
+"Copy prompt" = "复制提示词";
+"Copy prompt for %@" = "复制“%@”提示词";
+"Prompts" = "提示词";
+"Install the skill, then paste a prompt into a new session in that client. New artwork requires image generation or your own images." = "安装 Skill 后，在对应客户端新开会话并粘贴提示词。制作新画面需要客户端支持生图，或由你提供图片。";
+"Open folder" = "打开目录";
+"Studio workspace" = "制作工作空间";
+"Uninstall…" = "卸载…";
+"Restore…" = "还原…";
+"Could not change the skill" = "无法更改 Skill";
+"Your previous skill was backed up" = "已备份之前的 Skill";
+"Restore the bundled skill for %@?" = "将 %@ 的 Skill 还原为内置版本？";
+"Uninstall cc-pets-studio from %@?" = "从 %@ 卸载 cc-pets-studio？";
+"Your local changes will be backed up before proceeding." = "继续前会先备份你在本地修改过的 Skill。";
+"Only the skill will be removed. Your pets and workspace will stay on this Mac." = "只卸载 Skill，保留已安装的桌宠和制作工作空间。";
+"Uninstall" = "卸载";
+"Could not open the workspace" = "无法打开制作工作空间";
+"Could not copy the prompt" = "无法复制提示词";
+
+"Usage: cc-pets studio <command> [options]" = "用法：cc-pets studio <命令> [选项]";

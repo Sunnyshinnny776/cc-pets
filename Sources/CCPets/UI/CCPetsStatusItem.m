@@ -17,6 +17,7 @@ static NSColor *LevelColor(CCPetsMenuBarLevel level) {
 @property(nonatomic, weak, readwrite) id<CCPetsWorkbenchSource, CCPetsPetCardSource> source;
 @property(nonatomic) NSStatusItem *item;
 @property(nonatomic) CCPetsMenuBarPanel *panel;
+@property(nonatomic) NSArray *lastPresentation;
 // 各色调的菜单栏图标（见 CCPetsMenuBarIcon），每种只生成一次。
 @property(nonatomic) NSMutableDictionary<NSNumber *, NSImage *> *iconImages;
 @end
@@ -60,16 +61,25 @@ static NSColor *LevelColor(CCPetsMenuBarLevel level) {
 }
 
 - (void)sourceDidChange:(NSNotification *)notification {
+    if ([notification.name isEqual:CCPetsLanguageDidChangeNotification]) self.lastPresentation = nil;
     [self refresh];
 }
 
 - (void)refresh {
     NSStatusBarButton *button = self.item.button;
     if (!button) return;
-    NSDictionary *snapshot = [self.source petCardSnapshot];
+    NSDictionary *snapshot = [self.source menuBarStatusSnapshot];
     NSUInteger approvals = [snapshot[@"approvals"] unsignedIntegerValue];
-    NSDictionary *parts = CCPetsMenuBarTitleParts([self.source workbenchQuotas], approvals,
-        CCPetsPrefBool(CCPetsMenuBarShowsPercentKey));
+    BOOL showPercent = CCPetsPrefBool(CCPetsMenuBarShowsPercentKey);
+    NSDictionary *parts = CCPetsMenuBarTitleParts(showPercent ? [self.source workbenchQuotas] : @[],
+        approvals, showPercent);
+    NSArray *presentation = @[snapshot, parts];
+    if ([self.lastPresentation isEqual:presentation]) {
+        // 已展开面板还显示各账号明细，不能用标题是否变化来判断。
+        [self.panel reload];
+        return;
+    }
+    self.lastPresentation = presentation;
     NSFont *font = [NSFont monospacedDigitSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightMedium];
     NSMutableAttributedString *title = [NSMutableAttributedString new];
     if (parts[@"percent"]) {

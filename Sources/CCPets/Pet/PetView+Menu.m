@@ -4,6 +4,7 @@
 #import "MenuHintView.h"
 #import "CCPetsPaths.h"
 #import "CCPetsImageLoader.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsGlassView.h"
 #import "MenuChoiceRow.h"
 #import "MenuPetSizeView.h"
@@ -221,11 +222,12 @@ static void PetJoinMenuWindowsToSpaces(NSWindow *parent) {
     NSImage *cached = [self.petMenuPreviewCache objectForKey:cacheKey];
     if (cached) return cached;
 
-    NSImage *sheet = LoadPetSpriteImage(path, NSMakeSize(92, 76), rowCount);
+    NSImage *first = CachedPetFirstFrame(nil, path, rowCount);
+    NSImage *sheet = first ?: LoadPetSpriteImage(path, NSMakeSize(92, 76), rowCount);
     if (!sheet || sheet.size.width <= 0 || sheet.size.height <= 0) return nil;
 
-    CGFloat cellWidth = sheet.size.width / 8.0;
-    CGFloat cellHeight = sheet.size.height / rowCount;
+    CGFloat cellWidth = first ? first.size.width : sheet.size.width / 8.0;
+    CGFloat cellHeight = first ? first.size.height : sheet.size.height / rowCount;
     NSRect firstFrame = NSMakeRect(0, sheet.size.height - cellHeight, cellWidth, cellHeight);
     CGFloat previewHeight = 76.0;
     CGFloat previewWidth = round(previewHeight * cellWidth / cellHeight);

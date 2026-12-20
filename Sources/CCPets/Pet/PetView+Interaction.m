@@ -95,7 +95,7 @@ static const NSTimeInterval PetSettleDuration = 0.34;
 - (void)playSettleAnimation {
     CALayer *layer = self.spriteLayer;
     if (!layer) return;
-    if (self.reduceMotion) {
+    if (self.reduceMotion || self.enhancement.rigid) {
         layer.transform = CATransform3DIdentity;
         return;
     }
@@ -127,7 +127,8 @@ static const NSTimeInterval PetSettleDuration = 0.34;
 }
 - (void)handleInteractionClick {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if (![defaults boolForKey:PetInteractionEnabledKey]) {
+    if (self.enhancement.disableEmotes || ![defaults boolForKey:PetInteractionEnabledKey]) {
+        if (self.enhancement.byteMochiActions) { [self playCelebration]; return; }
         [self playRow:7 throughFrame:5 oneShot:YES];
         return;
     }
@@ -156,13 +157,14 @@ static const NSTimeInterval PetSettleDuration = 0.34;
     if (self.interactionClickCount >= heartThreshold) {
         [self spawnInteractionSymbols:@[@"♥︎", @"♥︎", @"♥︎"]
             color:NSColor.systemPinkColor];
-        [self playRow:3 throughFrame:3 oneShot:YES];
+        [self playCelebration];
         if (self.interactionPhraseRequested) {
             self.interactionPhraseRequested(@"click_heart");
         }
         return;
     }
-    [self playRow:7 throughFrame:5 oneShot:YES];
+    if (self.enhancement.byteMochiActions) [self playCelebration];
+    else [self playRow:7 throughFrame:5 oneShot:YES];
 }
 - (void)spawnInteractionSymbols:(NSArray<NSString *> *)symbols color:(NSColor *)color {
     NSTimeInterval duration = self.reduceMotion ? 0.45 : 0.95;

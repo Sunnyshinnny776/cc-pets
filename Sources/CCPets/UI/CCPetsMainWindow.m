@@ -732,7 +732,10 @@ static id WindowCloseObserver;
     [self.pageController removeFromParentViewController];
     self.pageController = nil;
     if (SharedMainWindow == self) {
-        dispatch_async(dispatch_get_main_queue(), ^{ SharedMainWindow = nil; });
+        // 同一轮 run loop 内重新打开时，新窗口不能被旧窗口的收尾逻辑清掉。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (SharedMainWindow == self && !self.pageController) SharedMainWindow = nil;
+        });
     }
 }
 

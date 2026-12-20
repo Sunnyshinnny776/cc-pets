@@ -24,13 +24,19 @@ NSString *SanitizedShortString(id value, NSUInteger maximumLength) {
 NSString *NormalizedAgentProfileID(id value) {
     if (![value isKindOfClass:NSString.class]) return @"";
     NSString *identifier = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:"];
+    static NSCharacterSet *invalid;
+    static NSRegularExpression *legacy;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:"].invertedSet;
+        legacy = [NSRegularExpression regularExpressionWithPattern:
+            @"\\A(codex|claude)([0-9a-f]{16})\\z" options:0 error:nil];
+    });
     // 拒绝非法标识，不能删除字符后误认成另一个账号。
     if (identifier.length == 0 || identifier.length > 128 ||
-        [identifier rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return @"";
-    NSRegularExpression *legacy = [NSRegularExpression regularExpressionWithPattern:
-        @"\\A(codex|claude)([0-9a-f]{16})\\z" options:0 error:nil];
+        [identifier rangeOfCharacterFromSet:invalid].location != NSNotFound) return @"";
+    if (identifier.length != 21 && identifier.length != 22) return identifier;
     return [legacy stringByReplacingMatchesInString:identifier options:0
         range:NSMakeRange(0, identifier.length) withTemplate:@"$1:$2"];
 }

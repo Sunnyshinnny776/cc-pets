@@ -30,6 +30,8 @@ static inline CGFloat QuotaCardHeightForProviderCount(NSUInteger count) {
 }
 
 @interface QuotaDashboardView ()
+@property NSTimeInterval lastCardDrawAt;
+@property(copy) NSString *displayedAge;
 @property NSMutableDictionary<NSString *, NSString *> *selectedProfileIDs;
 @property(copy) NSString *activeCarouselProvider;
 @property NSTimeInterval lastCarouselSwitchAt;
@@ -113,6 +115,7 @@ static inline CGFloat QuotaCardHeightForProviderCount(NSUInteger count) {
 
 // 卡片、汇总条和整块面板的绘制。
 @interface QuotaDashboardView (Rendering)
+- (void)drawDashboardInRect:(NSRect)dirtyRect;
 - (void)drawProvider:(NSString *)name displayName:(NSString *)displayName
     usage:(NSDictionary *)usage color:(NSColor *)color
     cardRect:(NSRect)card profileCount:(NSUInteger)profileCount selectedIndex:(NSUInteger)selectedIndex;

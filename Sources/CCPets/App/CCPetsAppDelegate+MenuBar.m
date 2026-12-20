@@ -74,7 +74,7 @@
     self.dashboardHovering = NO;
     self.updateBubbleVisible = NO;
     self.updateBubbleSuppressedStatus = NO;
-    [self.quotaPanel orderOut:nil];
+    [self hideQuotaDashboard];
     [self.speechPanel orderOut:nil];
     [self.statusPanel orderOut:nil];
     [CCPetsGlassMenu dismiss];

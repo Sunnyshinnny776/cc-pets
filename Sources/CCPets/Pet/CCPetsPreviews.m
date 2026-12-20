@@ -228,7 +228,8 @@ int RenderPetSheet(NSString *path, NSString *sheetPath, NSInteger rowCount) {
 
     const NSInteger columns = 8;
     NSRect cellFrame = NSMakeRect(0, 0, 144, 150);
-    PetView *view = [[PetView alloc] initWithFrame:cellFrame sheet:sheet rowCount:rowCount];
+    // 逐格检查原精灵图时不能让高清待机条带覆盖第 0 行。
+    PetView *view = [[PetView alloc] initWithFrame:cellFrame sheet:sheet rowCount:rowCount spritePath:nil];
     view.animationSuspended = YES;
 
     NSWindow *host = [[NSWindow alloc] initWithContentRect:cellFrame

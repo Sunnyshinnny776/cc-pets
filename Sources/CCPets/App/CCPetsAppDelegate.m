@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 // AppDelegate 主干：启动、退出、窗口跟随。各功能模块在 CCPetsAppDelegate+<模块>.m 里，
 // 共享常量和跨文件的方法声明见 CCPetsAppDelegate+Private.h。
 #import "CCPetsAppDelegate+Private.h"
@@ -135,28 +136,25 @@
     NSString *page = notification.userInfo[@"page"];
     [CCPetsMainWindowController presentPage:[page isKindOfClass:NSString.class] && page.length > 0 ? page : nil];
 }
+- (NSDictionary *)menuBarStatusSnapshot {
+    NSString *state = self.hasAgentStatus && self.lastStatusState.length > 0 ? self.lastStatusState : @"idle";
+    NSString *status = self.hasAgentStatus && self.statusTitleLabel.stringValue.length > 0
+        ? self.statusTitleLabel.stringValue : L(@"Idle");
+    return @{@"state": state, @"status": status, @"approvals": @([self pendingApprovalSessionRecords].count)};
+}
 - (NSDictionary *)petCardSnapshot {
-    NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
+    NSMutableDictionary *snapshot = [[self menuBarStatusSnapshot] mutableCopy];
     snapshot[@"sheet"] = self.petView.sheet;
     snapshot[@"rowCount"] = @(self.petView.spriteRowCount);
     NSDictionary *option = [self petOptionWithID:self.petView.currentPetID inOptions:[self petOptions]];
     snapshot[@"name"] = [option[@"name"] isKindOfClass:NSString.class] ? option[@"name"] : nil;
-    NSString *state = self.hasAgentStatus && self.lastStatusState.length > 0 ? self.lastStatusState : @"idle";
-    snapshot[@"state"] = state;
-    // 和状态卡标题同一句（"Claude · 思考中"），没有会话时就是待机。
-    snapshot[@"status"] = self.hasAgentStatus && self.statusTitleLabel.stringValue.length > 0
-        ? self.statusTitleLabel.stringValue : L(@"Idle");
-    snapshot[@"statusColor"] = [self statusColorForState:state];
+    snapshot[@"statusColor"] = [self statusColorForState:snapshot[@"state"]];
     // 宠物口吻的那句（状态卡副行），概览页拿来当宠物头上的气泡。
     if (self.hasAgentStatus && self.statusDetailLabel.stringValue.length > 0) {
         snapshot[@"detail"] = self.statusDetailLabel.stringValue;
     }
-    snapshot[@"approvals"] = @([self pendingApprovalSessionRecords].count);
-    NSUInteger sessions = 0;
-    for (NSDictionary *record in self.agentSessionRecords.allValues) {
-        if ([self isAgentSessionRecordLive:record]) sessions++;
-    }
-    snapshot[@"sessions"] = @(sessions);
+    // pendingApprovalSessionRecords 已清理离线会话。
+    snapshot[@"sessions"] = @(self.agentSessionRecords.count);
     return snapshot;
 }
 // 合并到下一轮 runloop 再发：一条 Agent 事件会同时改状态、会话和审批，没必要让名片刷三遍；
@@ -244,7 +242,7 @@
     NSDictionary *selectedOption = [self petOptionWithID:selected inOptions:petOptions] ?: petOptions.firstObject;
     selected = selectedOption[@"id"];
     NSString *spritePath = selectedOption[@"path"];
-    NSImage *image = LoadPetSpriteImage(spritePath, CCPetsPetDecodeCellSize(),
+    NSImage *image = LoadPetPlaybackImage(spritePath, CCPetsPetDecodeCellSize(),
         [selectedOption[@"spriteRowCount"] integerValue] ?: 9);
     if (!image) {
         fprintf(stderr, "%s\n", [NSString stringWithFormat:L(@"Can't read the pet sprite: %@"), spritePath].UTF8String);
@@ -271,7 +269,7 @@
     self.panel.contentView = root;
     NSInteger spriteRowCount = [selectedOption[@"spriteRowCount"] integerValue] ?: 9;
     self.petView = [[PetView alloc] initWithFrame:NSMakeRect(43, 0, 144, 150)
-        sheet:image rowCount:spriteRowCount];
+        sheet:image rowCount:spriteRowCount spritePath:spritePath];
     self.petView.currentPetID = selected;
     // 台词层要知道现在是哪只宠物，才能去找它的专属词库。启动这一处和 switchPetToID:
     // 那一处是仅有的两个入口——删除宠物后的回落也走 switchPetToID:。
@@ -464,6 +462,9 @@
     self.quotaGlass.usesWidgetGlass = YES;
     [quotaRoot addSubview:self.quotaGlass];
     self.quotaView = [[QuotaDashboardView alloc] initWithFrame:NSMakeRect(0, 0, quotaSize.width, quotaSize.height)];
+    // orderOut 不会停止 layer-backed 视图的离屏绘制。悬停时再显示并布局。
+    self.quotaView.hidden = YES;
+    self.quotaView.wantsLayer = YES;
     self.quotaView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.quotaView.usesLiquidGlass = self.quotaGlass.usesLiquidGlass;
     self.quotaView.cardScrimAlpha = CCPetsGlassCardScrimAlpha();
@@ -511,7 +512,7 @@
     [self rescheduleUsageTimer];
     [self refreshClientLifecycle:nil];
     NSTimer *lifecycleTimer = [NSTimer scheduledTimerWithTimeInterval:ClientLifecycleInterval
-        target:self selector:@selector(refreshClientLifecycle:) userInfo:nil repeats:YES];
+        target:self selector:@selector(maintainClientLifecycle:) userInfo:nil repeats:YES];
     lifecycleTimer.tolerance = ClientLifecycleInterval * 0.3;
     [self startAgentEventReader];
     NSTimer *readerTimer = [NSTimer scheduledTimerWithTimeInterval:AgentEventReaderCheckInterval
@@ -521,9 +522,6 @@
     self.bridgeSeenAt = NSDate.date.timeIntervalSince1970;
     self.bridgeNotifiedAt = self.bridgeSeenAt;
     [self refreshBridgeState:nil];
-    NSTimer *bridgeTimer = [NSTimer scheduledTimerWithTimeInterval:BridgeRefreshInterval
-        target:self selector:@selector(refreshBridgeState:) userInfo:nil repeats:YES];
-    bridgeTimer.tolerance = BridgeRefreshInterval * 0.3;
     // 这里刻意不使用 occlusionState / NSWindowDidChangeOcclusionStateNotification：
     // 桌宠是置顶的（NSFloatingWindowLevel + FullScreenAuxiliary），全屏应用也压不住它，
     // 所以“被遮挡”几乎不会真实发生，收益接近零；而实测中 occlusionState 会在
@@ -567,6 +565,8 @@
     if (self.speechPanel.isVisible) [self positionSpeechPanel];
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    self.clientMonitor = nil;
+    self.bridgeMonitor = nil;
     [self stopManagedSlackAdapter];
     [self.usageMonitor stop];
     [self.systemMetricsTimer invalidate];

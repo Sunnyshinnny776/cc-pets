@@ -1,6 +1,6 @@
 {
   "name": "cc-pets",
-  "version": "2.6.0-beta.18",
+  "version": "2.6.0-beta.19",
   "description": "A native macOS desktop pet for Codex CLI, Claude Code, and Antigravity CLI",
   "author": {
     "name": "Sunnyshiny",
@@ -35,6 +35,7 @@
     "release-signing.sha1",
     "bin",
     "scripts",
+    "skills/cc-pets-studio",
     "Resources/Info.plist",
     "Resources/AppIcon.icns",
     "Resources/AgentIcons",

@@ -119,8 +119,10 @@ and publish that committed file without regenerating the body on GitHub.
 ## Asset requirements
 
 - Use PNG or WebP with a transparent background.
-- Built-in assets use an `8×9` grid. External Codex/PetDex assets support
+- The built-in ByteMochi pack lives in `Sources/CCPets/Resources/ByteMochi/`.
+  Its `3072×3744` sheet uses an `8×9` grid of `384×416` cells. Standard external Codex/PetDex assets support
   `spriteVersionNumber` v1 (`1536×1872`, `8×9`) and v2 (`1536×2288`, `8×11`),
   with `192×208` cells.
-- The nine animation rows contain `6/8/8/4/5/8/6/6/6` frames. Keep unused cells transparent.
+- The nine standard animation rows contain `6/8/8/4/5/8/6/6/6` frames. Keep unused cells transparent.
+  ByteMochi uses the last four cells of the fourth row for its celebration animation.
 - State the asset author, source, and license in the Pull Request.

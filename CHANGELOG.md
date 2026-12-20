@@ -15,6 +15,10 @@ truth for the version.
 
 ### Usage and quota
 
+- Read Codex and Claude Code logs in 256 KiB chunks. Codex reuses per-request token counts across usage windows and rebuilds local summaries on the first refresh.
+- Resume Antigravity CLI and App transcripts at the last complete line. A corrected step replaces its previous token count.
+- Keep other sessions updating when a log is unreadable. Retry failed reads before saving daily or monthly archives.
+- Refresh only the active account after a hook event. Keep the quota dashboard up to date while hidden and draw it when it opens.
 - Count Antigravity CLI and App tokens from their local transcripts, with separate filters on the Usage page. The hover panel's daily and 7-day summaries list them as Antigravity CLI and Antigravity App.
 - Read Antigravity subscription quota through `agy -p /usage --output-format json`, once per signed-in account. API-key mode shows local usage.
 - Show Antigravity in the hover panel with its own color, logo and display mode.
@@ -22,6 +26,7 @@ truth for the version.
 
 ### CC Bridge
 
+- Watch for client exits and Bridge activity. Periodic checks still catch missed events and disconnected terminals.
 - Antigravity CLI sessions exchange messages through hooks and MCP; messages are picked up on the next model invocation.
 - Antigravity App conversations can be woken through an opt-in Sidecar: `cc-pets bridge configure --agy-app=on`.
 - Add `--agy-allow` to skip approval for Bridge tools in Antigravity CLI.
@@ -42,6 +47,15 @@ truth for the version.
 
 ### Pets
 
+- Keep the current frame alive until the display layer takes ownership, preventing a crash when the cache evicts a frame during an animation change.
+- Schedule layered idle animations around the next movement. Reuse rendered typing and thinking frames under memory pressure and release unused frames when the pet falls asleep.
+- Use cached first frames for menu previews. Pet cards keep only the idle animation, and the catalog releases preview images when you leave the page.
+- Cache lossless frames locally for large sprite sheets and reuse recently played gestures at the display resolution. Release unused frames when the pet is hidden or macOS signals memory pressure.
+- Move asset preparation, validation, GIF previews and installation into the native `cc-pets studio` CLI. Update the optional Studio skill to 1.2.0 in AI Studio to use these commands.
+- Share natural blinks, gaze shifts, twitches and tail swishes between ByteMochi and custom pets. Export and repair idle layers while keeping existing gestures.
+- Give ByteMochi a high-resolution sprite sheet, layered breathing and independent gestures. Pets with a sleep animation rest after three minutes of inactivity.
+- Add **AI Studio** to the Pet page. Install, update or remove the optional `cc-pets-studio` skill separately for Codex CLI, Claude Code and Antigravity CLI.
+- Create and upgrade pets, add individual animations and check for jumps in idle loops. Install a separate copy or back up the original before replacing it.
 - Add a **Discover Pets** tab to the Pet page: browse PetDex community pets 25 per page with page jump, search, a kind filter and Hide Installed. Pets are sorted by installs by default, matching the PetDex gallery, and cards show install counts.
 - Click a card for an animated preview with a state switcher. **Use** installs the pet and switches to it in one step; **Install Only** just downloads it. A failed install shows **Retry** on its card.
 - Cards load PetDex's small preview images instead of full sprite sheets. Images and the popularity list are cached under `~/.cc-pets/cache/` and removed by `cc-pets clean`.
@@ -52,6 +66,12 @@ truth for the version.
 - Pair Codex sessions resumed inside the TUI (`/resume`) with their terminal again, including when the TUI starts late, so the status card can focus it. Desktop clients are never paired.
 - Let prerelease builds such as `2.6.0-beta.3` receive the stable release of the same version or later.
 - Fix a crash when dequeuing low-quota alerts.
+
+## [2.6.0-beta.19] - 2026-12-16
+
+- Bring ByteMochi to life with layered breathing, independent gestures and a three-minute sleep timer.
+- Install the optional CC Pets Studio skill from **Pet → AI Studio** for each AI client you use.
+- Preview new pets, add animations and repair idle loops while preserving existing artwork and settings.
 
 ## [2.6.0-beta.18] - 2026-12-09
 

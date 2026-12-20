@@ -1,3 +1,4 @@
+#import "CCPetsFrameStore.h"
 // 宠物素材发现、切换与删除。
 #import "CCPetsAppDelegate+Private.h"
 #import "CCPetsPetStore.h"
@@ -59,6 +60,24 @@
     NSString *ownRoot = OwnPetsDirectory();
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
 
+    // 有明确选择时按 ID 恢复，否则优先使用内置包。沿用旧的文件名 ID，
+    // 让原有选择和 builtin-ByteMochi.txt 继续指向同一只宠物。
+    NSString *bundledRoot = [self.binaryDirectory stringByAppendingPathComponent:@"BundledPets"];
+    for (NSString *name in [self petDirectoryNamesAtPath:bundledRoot]) {
+        NSString *directory = [bundledRoot stringByAppendingPathComponent:name];
+        NSString *path = [self spritePathInDirectory:directory];
+        if (!path) continue;
+        NSInteger version = [self spriteVersionInDirectory:directory fallbackDirectory:nil];
+        NSString *fileName = [name stringByAppendingPathExtension:path.pathExtension];
+        [result addObject:@{
+            @"id": [@"builtin:" stringByAppendingString:fileName],
+            @"name": name,
+            @"path": path,
+            @"spriteVersionNumber": @(version),
+            @"spriteRowCount": @([self spriteRowCountForVersion:version])
+        }];
+    }
+
     for (NSString *name in [self petDirectoryNamesAtPath:ownRoot]) {
         NSString *directory = [ownRoot stringByAppendingPathComponent:name];
         NSString *path = [self spritePathInDirectory:directory];
@@ -79,8 +98,10 @@
     for (NSString *fileName in [bundled sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
         NSString *extension = fileName.pathExtension.lowercaseString;
         if (![extension isEqualToString:@"webp"] && ![extension isEqualToString:@"png"]) continue;
+        NSString *petID = [@"builtin:" stringByAppendingString:fileName];
+        if ([self petOptionWithID:petID inOptions:result]) continue;
         [result addObject:@{
-            @"id": [@"builtin:" stringByAppendingString:fileName],
+            @"id": petID,
             @"name": fileName.stringByDeletingPathExtension,
             @"path": [self.binaryDirectory stringByAppendingPathComponent:fileName],
             @"spriteVersionNumber": @1,
@@ -145,9 +166,9 @@
     NSDictionary *option = [self petOptionWithID:petID inOptions:options];
     if (!option) return;
     NSInteger spriteRowCount = [option[@"spriteRowCount"] integerValue] ?: 9;
-    NSImage *image = LoadPetSpriteImage(option[@"path"], CCPetsPetDecodeCellSize(), spriteRowCount);
+    NSImage *image = LoadPetPlaybackImage(option[@"path"], CCPetsPetDecodeCellSize(), spriteRowCount);
     if (!image) return;
-    [self.petView applySheet:image petID:petID rowCount:spriteRowCount];
+    [self.petView applySheet:image petID:petID rowCount:spriteRowCount spritePath:option[@"path"]];
     PetPhrasesSetCurrentPetID(petID);
     [NSUserDefaults.standardUserDefaults setObject:petID forKey:PetSelectedSpriteKey];
     [self notePetCardChanged];

@@ -32,6 +32,7 @@ NSString *CCPetsMainWindowResolvePage(NSString *page);
 // sessions（在线会话数）、approvals（待审批数）。
 @protocol CCPetsPetCardSource <NSObject>
 - (NSDictionary *)petCardSnapshot;
+- (NSDictionary *)menuBarStatusSnapshot;
 @end
 
 // 名片上的任何一项变了（换宠物、Agent 状态、会话数、审批数）就发，窗口收到后重读快照。

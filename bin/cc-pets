@@ -24,6 +24,7 @@ print_usage() {
   cc-pets open [page]        Open the Main menu (pages: overview, sessions, bridge, usage, pet, accounts, alerts, general, diagnostics)
   cc-pets paths [--json]     List where settings, caches and data live, and their sizes
   cc-pets pet <command>      Manage pet sprites; see cc-pets pet help
+  cc-pets studio <command>   Create and edit pet assets with the native Studio CLI
   cc-pets bridge <command>   CC Bridge cross-session messaging; see cc-pets bridge --help
   cc-pets --status           Print the current Codex quota
   cc-pets --history          Print quota history (JSON)
@@ -43,7 +44,7 @@ if [[ "${1:-}" == "install" ]]; then
   exec "${PROJECT_DIR}/scripts/install-shell-integration.sh"
 fi
 
-if [[ "${1:-}" == "pet" ]]; then
+if [[ "${1:-}" == "pet" || "${1:-}" == "studio" ]]; then
   [[ -x "${PET_BIN}" ]] || "${PROJECT_DIR}/scripts/build.sh" >/dev/null
   exec "${PET_BIN}" "$@"
 fi

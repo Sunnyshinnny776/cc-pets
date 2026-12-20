@@ -158,6 +158,8 @@ fi
 test_phase '构建、资源与发布包'
 EMPTY_RESOURCE_TMP="$(mktemp -d /tmp/cc-pets-empty-resources-test.XXXXXX)"
 CC_PETS_RESOURCE_DIR="${EMPTY_RESOURCE_TMP}" "${PROJECT_DIR}/scripts/build.sh" >/dev/null
+[[ ! -e "${PROJECT_DIR}/.build/release/BundledPets" ]]
+[[ ! -e "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Resources/BundledPets" ]]
 if find "${PROJECT_DIR}/.build/release" \
   "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/MacOS" \
   "${PROJECT_DIR}/.build/release/CC Pets.app/Contents/Resources" \
@@ -174,10 +176,15 @@ PACK_LIST="$(cd "${PROJECT_DIR}" && env npm_config_cache="${NPM_CACHE_TMP}" \
 print -r -- "${PACK_LIST}" | node -e '
   const [pkg] = Object.values(JSON.parse(require("fs").readFileSync(0, "utf8")));
   const files = new Set(pkg.files.map(f => f.path));
-  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh"]) {
+  for (const path of ["release-signing.sha1", "scripts/build.sh", "scripts/verify-release.zsh",
+                      "skills/cc-pets-studio/SKILL.md", "skills/cc-pets-studio/VERSION",
+                      "skills/cc-pets-studio/agents/openai.yaml",
+                      "skills/cc-pets-studio/references/hd-clips.md",
+                      "skills/cc-pets-studio/references/gestures.md"]) {
     if (!files.has(path)) throw Error("Missing from npm package: " + path);
   }
   if (files.has("Sources/CCPets/App/main.m")) throw Error("npm package would compile on install");
+  if ([...files].some(path => path.endsWith(".py"))) throw Error("Unexpected Python file in package");
   if (files.has(".build/release/cc-pets")) throw Error("npm package includes a development build");
 '
 for resource_file in "${PROJECT_DIR}"/Resources/*(N.) "${PROJECT_DIR}"/Resources/*.lproj/*(N.); do
@@ -238,6 +245,7 @@ APP_INSTALL_TMP="$(mktemp -d /tmp/cc-pets-app-install-test.XXXXXX)"
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" "${PROJECT_DIR}/scripts/install-app.sh" >/dev/null
 INSTALLED_APP="${APP_INSTALL_TMP}/Applications/CC Pets.app"
 [[ -x "${INSTALLED_APP}/Contents/MacOS/cc-pets" ]]
+[[ -s "${CC_PETS_HOME}/cache/frames/builtin.bin" ]]
 installed_hash="$(/usr/bin/codesign -dv --verbose=4 "$INSTALLED_APP" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
 installed_pair="${INSTALLED_APP:h}/.cc-pets-remote/$installed_hash"
 [[ -x "$installed_pair/current/cc-pets-remote" ]]
@@ -247,11 +255,32 @@ if find "${INSTALLED_APP}/Contents/MacOS" -maxdepth 1 -type f \( -name '*.webp' 
   print -u2 "应用可执行目录不应包含精灵图"
   exit 1
 fi
-find "${INSTALLED_APP}/Contents/Resources" -maxdepth 1 -type f \( -name '*.webp' -o -name '*.png' \) | grep -q .
+BUILTIN_PET_SRC="${PROJECT_DIR}/Sources/CCPets/Resources/ByteMochi"
+for resource_root in "${PROJECT_DIR}/.build/release" "${INSTALLED_APP}/Contents/Resources"; do
+  [[ ! -e "$resource_root/ByteMochi.webp" ]]
+  [[ ! -e "$resource_root/Skills/cc-pets-studio/scripts" ]]
+  for rel in VERSION SKILL.md agents/openai.yaml references/{hd-clips,gestures}.md; do
+    cmp "$PROJECT_DIR/skills/cc-pets-studio/$rel" "$resource_root/Skills/cc-pets-studio/$rel"
+  done
+  for pet_file in "$BUILTIN_PET_SRC"/*.(webp|png|json)(.); do
+    cmp "$pet_file" "$resource_root/BundledPets/ByteMochi/${pet_file:t}"
+  done
+done
+for studio_client in .agents .codex .claude .gemini/antigravity-cli; do
+  [[ ! -e "$HOME/$studio_client/skills/cc-pets-studio" ]]
+done
 CC_PETS_APPLICATIONS_DIR="${APP_INSTALL_TMP}/Applications" CC_PETS_SKIP_APP_STOP=1 \
   "${PROJECT_DIR}/scripts/uninstall-app.sh" >/dev/null
 [[ ! -e "${INSTALLED_APP}" && ! -e "$installed_pair" ]]
 print "用户级应用安装与显式卸载测试通过"
+
+test_phase 'Studio 原生素材命令'
+STUDIO_CLI_TMP="$(mktemp -d /tmp/cc-pets-studio-cli.XXXXXX)"
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 "${PET_INCLUDE_FLAGS[@]}" \
+  -framework Foundation -framework CoreGraphics -framework ImageIO \
+  "$PROJECT_DIR/tests/studio-cli-harness.m" -o "$STUDIO_CLI_TMP/test"
+[[ "$("$PROJECT_DIR/bin/cc-pets" studio --version)" == "cc-pets studio $(<"$PROJECT_DIR/skills/cc-pets-studio/VERSION")" ]]
+"$STUDIO_CLI_TMP/test" "$PROJECT_DIR/.build/release/cc-pets" "$BUILTIN_PET_SRC" "$STUDIO_CLI_TMP"
 
 UPDATER_TMP="$(mktemp -d /tmp/cc-pets-updater-test.XXXXXX)"
 UPDATE_NODE_PATH="$(command -v node)"
@@ -687,7 +716,17 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PROJECT_DIR}/tests/image-loader-harness.m" \
   -o "${IMAGE_LOADER_TMP}/image-loader-test"
 "${IMAGE_LOADER_TMP}/image-loader-test" \
-  "${PROJECT_DIR}/Sources/CCPets/Resources/ByteMochi.webp"
+  "${BUILTIN_PET_SRC}/spritesheet.webp"
+
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -framework Cocoa -framework QuartzCore -framework ImageIO \
+  "${PET_SRC[CCPetsImageLoader.m]:?}" "${PET_SRC[CCPetsFrameStore.m]:?}" -lcompression \
+  "${PET_SRC[CCPetsPetEnhancement.m]:?}" "${PET_SRC[PetView.m]:?}" \
+  "${PET_SRC[CCPetsIdleLayers.m]:?}" \
+  "${PET_SRC[PetView+MicroBehavior.m]:?}" "${PROJECT_DIR}/tests/pet-enhancement-harness.m" \
+  -o "${IMAGE_LOADER_TMP}/pet-enhancement-test"
+"${IMAGE_LOADER_TMP}/pet-enhancement-test" \
+  "${PROJECT_DIR}/.build/release/BundledPets/ByteMochi/spritesheet.webp" "${IMAGE_LOADER_TMP}"
 
 # 在线宠物目录：精灵图行数、固定位置的页码、热门榜解析（含缓存读回）与默认排序、安装量文案。
 PET_CATALOG_TMP="$(mktemp -d /tmp/cc-pets-pet-catalog-test.XXXXXX)"
@@ -918,22 +957,12 @@ for _ in {1..60}; do
   emit_hook_event "${RACE_TMP}" '{"hook_event_name":"PreToolUse","tool_name":"Bash"}' 2>/dev/null &
 done
 wait
-RACE_REPORT="$(python3 - "${RACE_EVENT_FILE}" <<'PY'
-import json, sys
-total = bad = 0
-with open(sys.argv[1], "rb") as handle:
-    for raw in handle:
-        line = raw.strip()
-        if not line:
-            continue
-        total += 1
-        try:
-            json.loads(line)
-        except Exception:
-            bad += 1
-print(f"{total} {bad}")
-PY
-)"
+RACE_REPORT="$(node -e '
+  const rows = require("node:fs").readFileSync(process.argv[1], "utf8").split(/\n/).filter(row => row.trim());
+  let bad = 0;
+  for (const row of rows) { try { JSON.parse(row); } catch { bad++; } }
+  console.log(rows.length, bad);
+' "$RACE_EVENT_FILE")"
 RACE_TOTAL="${RACE_REPORT%% *}"
 RACE_BAD="${RACE_REPORT##* }"
 if [[ "${RACE_TOTAL}" != "60" || "${RACE_BAD}" != "0" ]]; then
@@ -1301,19 +1330,15 @@ print "安全缓存清理边界测试通过"
 
 # 桌宠未运行不代表 Claude statusline 没在写额度。清理拿不到额度锁时必须保留缓存，
 # 更不能 unlink 正被持有的锁，否则后来者会创建新 inode、两批写者同时进入临界区。
+LOCK_HELPER="$SHIM_GUARD_TMP/lock-helper"
+cc_pets_compile -mmacosx-version-min=13.0 "$PROJECT_DIR/tests/lock-helper.c" -o "$LOCK_HELPER"
 CLEAN_LOCK_TMP="$(mktemp -d /tmp/cc-pets-clean-lock-test.XXXXXX)"
 mkdir -p "${CLEAN_LOCK_TMP}/state" "${CLEAN_LOCK_TMP}/Application Support/CC Pets" \
   "${CLEAN_LOCK_TMP}/.build/clang-cache"
 CLEAN_LOCK_USAGE="${CLEAN_LOCK_TMP}/state/cc-pets-$(id -u)-claude-usage.json"
 CLEAN_LOCK_FILE="${CLEAN_LOCK_USAGE}.lock"
 print usage > "${CLEAN_LOCK_USAGE}"
-python3 - "${CLEAN_LOCK_FILE}" "${CLEAN_LOCK_TMP}/ready" <<'PY' &
-import fcntl, pathlib, sys, time
-with open(sys.argv[1], "w") as handle:
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    pathlib.Path(sys.argv[2]).touch()
-    time.sleep(30)
-PY
+"$LOCK_HELPER" "${CLEAN_LOCK_FILE}" "${CLEAN_LOCK_TMP}/ready" &
 CLEAN_QUOTA_LOCK_PID=$!
 for _ in {1..100}; do
   [[ -e "${CLEAN_LOCK_TMP}/ready" ]] && break
@@ -1370,13 +1395,7 @@ print "清理路径越界保护测试通过"
 
 ACTIVE_CLEAN_TMP="$(mktemp -d /tmp/cc-pets-active-clean-test.XXXXXX)"
 ACTIVE_LOCK="${ACTIVE_CLEAN_TMP}/cc-pets-$(id -u).lock"
-python3 - "${ACTIVE_LOCK}" "${ACTIVE_CLEAN_TMP}/ready" <<'PY' &
-import fcntl, pathlib, sys, time
-with open(sys.argv[1], "w") as handle:
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    pathlib.Path(sys.argv[2]).touch()
-    time.sleep(30)
-PY
+"$LOCK_HELPER" "${ACTIVE_LOCK}" "${ACTIVE_CLEAN_TMP}/ready" &
 ACTIVE_LOCK_PID=$!
 for _ in {1..100}; do
   [[ -e "${ACTIVE_CLEAN_TMP}/ready" ]] && break
@@ -1583,16 +1602,8 @@ if doctor_env "${DOCTOR_TMP}/bin/cc-pets-copy" open settings >/dev/null 2>&1; th
   exit 1
 fi
 # 桌宠在运行（锁被占用）：只发通知，直接成功退出，不去找 App。
-python3 - "${DOCTOR_TMP}/state/cc-pets-$(id -u).lock" "${DOCTOR_TMP}/bin/cc-pets-copy" <<'PY'
-import fcntl, subprocess, sys
-lock = open(sys.argv[1], "a+")
-fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-import os
-env = dict(os.environ)
-env.update({"CC_PETS_STATE_DIR": os.path.dirname(sys.argv[1]),
-            "CC_PETS_APPLICATIONS_DIR": "/nonexistent"})
-sys.exit(subprocess.run([sys.argv[2], "open", "diagnostics"], env=env).returncode)
-PY
+CC_PETS_STATE_DIR="$DOCTOR_TMP/state" CC_PETS_APPLICATIONS_DIR=/nonexistent \
+  "$LOCK_HELPER" "$DOCTOR_TMP/state/cc-pets-$(id -u).lock" -- "$DOCTOR_TMP/bin/cc-pets-copy" open diagnostics
 # 点 Dock 图标恢复最小化的主窗口，但 `open -g` 发来的 reopen（每开一个终端一次）不能把窗口弹出来：
 # 只有 App 被激活（点 Dock 会激活，open -g 不会）时才恢复。
 grep -A8 'applicationShouldHandleReopen' "${PET_SRC[CCPetsAppDelegate.m]:?}" \
@@ -1603,19 +1614,43 @@ grep -q "CCPetsOpenWindowNotificationName" "${PET_SRC[CCPetsAppDelegate.m]:?}"
 # doctor 牵涉的模块太多，按全部源码（去掉 main.m）编进 harness。
 DOCTOR_SECTIONS_SOURCES=("${PET_SOURCE_DIR}"/**/*.(m|c)(N))
 DOCTOR_SECTIONS_SOURCES=("${(@)DOCTOR_SECTIONS_SOURCES:#*/main.m}")
+IDLE_UI_TMP="$(mktemp -d /tmp/cc-pets-idle-test.XXXXXX)"
+mkdir -p "${IDLE_UI_TMP}/home/.codex"
+for mode in idle sheet; do
+  "${PROJECT_DIR}/.build/release/cc-pets" --decode-pet-preview 9 144 "$mode" \
+    < "${BUILTIN_PET_SRC}/spritesheet.webp" > "${IDLE_UI_TMP}/$mode.rgba"
+done
+node - "${IDLE_UI_TMP}" <<'NODE'
+const fs = require("node:fs")
+const assert = require("node:assert/strict")
+const row = fs.readFileSync(process.argv[2] + "/idle.rgba")
+const sheet = fs.readFileSync(process.argv[2] + "/sheet.rgba")
+assert.equal(row.length, 133 * 8 * 144 * 4)
+assert.equal(sheet.length, row.length * 9)
+assert.ok(row.some(value => value !== 0))
+assert.deepEqual(row, sheet.subarray(0, row.length))
+NODE
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -DCC_PETS_VERSION="\"0.0.0-test\"" \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
+  "${DOCTOR_SECTIONS_SOURCES[@]}" "${PROJECT_DIR}/tests/idle-lifecycle-harness.m" \
+  -o "${IDLE_UI_TMP}/idle-test"
+HOME="${IDLE_UI_TMP}/home" CC_PETS_STATE_DIR="${IDLE_UI_TMP}" CC_PETS_HOME="${IDLE_UI_TMP}/bridge" \
+  PATH=/usr/bin:/bin "${IDLE_UI_TMP}/idle-test" "${BUILTIN_PET_SRC}/spritesheet.webp"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
-  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/doctor-sections-harness.m" \
   -o "${DOCTOR_TMP}/doctor-sections-test"
 doctor_env PATH="${DOCTOR_TMP}/shims:${DOCTOR_PATH}" "${DOCTOR_TMP}/doctor-sections-test"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" -DCC_PETS_VERSION="\"0.0.0-test\"" \
-  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" "${PROJECT_DIR}/tests/slack-configuration-harness.m" \
   -o "${DOCTOR_TMP}/slack-configuration-test"
 CC_PETS_HOME="${DOCTOR_TMP}/slack-home" CC_PETS_STATE_DIR="${DOCTOR_TMP}/slack-state" "${DOCTOR_TMP}/slack-configuration-test"
@@ -1672,8 +1707,8 @@ PROFILE_HOME_TMP="$(mktemp -d /tmp/cc-pets-profile-home-test.XXXXXX)"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -DCC_PETS_VERSION="\"0.0.0-test\"" \
-  -framework Cocoa -framework CoreServices -framework ImageIO -framework Security -framework IOKit \
-  -framework QuartzCore -framework UserNotifications -lsqlite3 \
+  -framework Cocoa -framework CoreServices -framework ImageIO -framework CoreText -framework Security -framework IOKit \
+  -framework QuartzCore -framework UserNotifications -lsqlite3 -lcompression \
   "${DOCTOR_SECTIONS_SOURCES[@]}" \
   "${PROJECT_DIR}/tests/profile-home-harness.m" \
   -o "${PROFILE_HOME_TMP}/profile-home-test"
@@ -1823,13 +1858,7 @@ print "配额快照窗口滚动误判与坏 resets_at 拒绝测试通过"
 # 3 倍余量既容得下慢机器，又不会把真正的故障放过去。
 QUOTA_LOCK_TMP="$(mktemp -d /tmp/cc-pets-quota-lock-test.XXXXXX)"
 QUOTA_LOCK_FILE="${QUOTA_LOCK_TMP}/cc-pets-$(id -u)-claude-usage.json.lock"
-python3 - "${QUOTA_LOCK_FILE}" "${QUOTA_LOCK_TMP}/ready" <<'PY' &
-import fcntl, pathlib, sys, time
-with open(sys.argv[1], "w") as handle:
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    pathlib.Path(sys.argv[2]).touch()
-    time.sleep(30)
-PY
+"$LOCK_HELPER" "${QUOTA_LOCK_FILE}" "${QUOTA_LOCK_TMP}/ready" &
 QUOTA_LOCK_PID=$!
 for _ in {1..100}; do
   [[ -e "${QUOTA_LOCK_TMP}/ready" ]] && break
@@ -1915,7 +1944,7 @@ print "额度面板相对时间自刷新与状态配色测试通过"
 QUOTA_ONLINE_TMP="$(mktemp -d /tmp/cc-pets-quota-online-test.XXXXXX)"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
-  -framework Cocoa \
+  -framework Cocoa -framework QuartzCore \
   "${USAGE_MODE_SOURCES[@]}" \
   "${PET_SOURCE_DIR}"/**/QuotaDashboardView(|+*).m \
   "${PET_SRC[CCPetsNormalizedUsage.m]:?}" \
@@ -1928,7 +1957,7 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
 "${QUOTA_ONLINE_TMP}/quota-online-test"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
-  -framework Cocoa \
+  -framework Cocoa -framework QuartzCore \
   "${USAGE_MODE_SOURCES[@]}" \
   "${PET_SOURCE_DIR}"/**/QuotaDashboardView(|+*).m \
   "${PET_SRC[CCPetsNormalizedUsage.m]:?}" \
@@ -2095,11 +2124,11 @@ OPEN_LOG="${WRAPPER_TMP}/open.log" PATH="${WRAPPER_TMP}/bin:${PATH}" \
 grep -Fq "${WRAPPER_TMP}/Applications/CC Pets.app" "${WRAPPER_TMP}/open.log"
 print "CLI 优先启动已安装应用测试通过"
 
-if grep -q 'liveClients > 0.*managedByCLI = YES' "${PET_SOURCES[@]}"; then
+if grep -Eq '(liveClients|self\.liveClientCount) > 0.*managedByCLI = YES' "${PET_SOURCES[@]}"; then
   print -u2 "手动启动的桌宠仍可能被客户端切换为 CLI 托管模式"
   exit 1
 fi
-grep -q 'liveClients == 0 && self.managedByCLI' "${PET_SOURCES[@]}"
+grep -Fq 'self.liveClientCount == 0 && self.managedByCLI' "${PET_SOURCES[@]}"
 print "桌宠启动模式不会被后续客户端改变测试通过"
 
 # ---- 客户端退出后状态气泡清场 ----
@@ -2355,6 +2384,12 @@ if grep -nE 'standardUserDefaults (setBool|setObject|setInteger|setDouble)' \
 fi
 
 UPDATE_RETRY_TMP="$(mktemp -d /tmp/cc-pets-update-retry-test.XXXXXX)"
+STUDIO_TMP="$(mktemp -d /tmp/cc-pets-studio-test.XXXXXX)"
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -framework Foundation \
+  "${PET_SRC[CCPetsStudioSkill.m]:?}" "${PET_SRC[CCPetsVersion.m]:?}" "${PET_SRC[CCPetsL10n.m]:?}" \
+  "${PROJECT_DIR}/tests/studio-skill-harness.m" -o "${STUDIO_TMP}/studio-test"
+"${STUDIO_TMP}/studio-test" "${PROJECT_DIR}/.build/release/Skills/cc-pets-studio" "${STUDIO_TMP}"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
   "${PET_INCLUDE_FLAGS[@]}" \
   -framework Foundation \

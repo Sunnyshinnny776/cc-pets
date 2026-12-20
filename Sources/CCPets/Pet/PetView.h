@@ -39,8 +39,10 @@
 @property(nonatomic) BOOL animationSuspended;
 @property BOOL lowPowerMode;
 @property BOOL reduceMotion;
-- (instancetype)initWithFrame:(NSRect)frame sheet:(NSImage *)sheet rowCount:(NSInteger)rowCount;
-- (void)applySheet:(NSImage *)sheet petID:(NSString *)petID rowCount:(NSInteger)rowCount;
+- (instancetype)initWithFrame:(NSRect)frame sheet:(NSImage *)sheet rowCount:(NSInteger)rowCount
+                   spritePath:(NSString *)path;
+- (void)applySheet:(NSImage *)sheet petID:(NSString *)petID rowCount:(NSInteger)rowCount
+        spritePath:(NSString *)path;
 - (void)handleAgentEvent:(NSString *)event tool:(NSString *)tool failed:(BOOL)failed;
 - (void)resetAgentToIdle;
 - (void)playRow:(NSInteger)row throughFrame:(NSInteger)last oneShot:(BOOL)oneShot;

@@ -5,6 +5,65 @@
 #import "CCPetsBridgeSlack.h"
 #import "CCPetsSlackConfiguration.h"
 #import "CCPetsCLISupport.h"
+#import <CoreServices/CoreServices.h>
+
+// 目录树内的消息、回执和会话变更由同一个流合并。stream 和 owner 均在主队列使用。
+@interface CCPetsBridgeMonitor : NSObject
+@property FSEventStreamRef stream;
+@property(weak) AppDelegate *owner;
+@property(copy) NSString *root;
+@end
+
+static void BridgeChanged(ConstFSEventStreamRef stream, void *context, size_t count,
+    void *paths, const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
+    CCPetsBridgeMonitor *monitor = (__bridge CCPetsBridgeMonitor *)context;
+    AppDelegate *owner = monitor.owner;
+    if (owner.bridgeMonitor != monitor) return;
+    BOOL refresh = NO;
+    NSArray<NSString *> *changed = (__bridge NSArray *)paths;
+    for (size_t i = 0; i < count; i++) {
+        if (flags[i] & kFSEventStreamEventFlagMustScanSubDirs) {
+            owner.bridgeSentStamp = nil;
+            refresh = YES;
+            break;
+        }
+        NSString *path = changed[i];
+        if (path.length <= monitor.root.length + 1 || ![path hasPrefix:monitor.root]) {
+            refresh = YES;
+            break;
+        }
+        NSString *kind = [path substringFromIndex:monitor.root.length + 1].pathComponents.firstObject;
+        if ([@[@"sessions", @"sent", @"inbox", @"claimed"] containsObject:kind]) refresh = YES;
+    }
+    if (refresh) [owner refreshBridgeState:nil];
+}
+
+@implementation CCPetsBridgeMonitor
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    // 第一次启动时 sent、claimed 等子目录可能尚未创建，直接监听已存在的根。
+    _root = CCBridgeStateDirectory().stringByResolvingSymlinksInPath;
+    NSArray *paths = @[_root];
+    FSEventStreamContext context = {0, (__bridge void *)self, NULL, NULL, NULL};
+    _stream = FSEventStreamCreate(NULL, BridgeChanged, &context, (__bridge CFArrayRef)paths,
+        kFSEventStreamEventIdSinceNow, 0.5, kFSEventStreamCreateFlagUseCFTypes);
+    if (_stream) {
+        FSEventStreamSetDispatchQueue(_stream, dispatch_get_main_queue());
+        if (!FSEventStreamStart(_stream)) {
+            FSEventStreamInvalidate(_stream);
+            FSEventStreamRelease(_stream);
+            _stream = NULL;
+        }
+    }
+    return self;
+}
+- (void)dealloc {
+    if (!_stream) return;
+    FSEventStreamStop(_stream);
+    FSEventStreamInvalidate(_stream);
+    FSEventStreamRelease(_stream);
+}
+@end
 
 @implementation AppDelegate (Bridge)
 // 菜单开关 → cc-pets bridge enable / disable / configure。逻辑全在 CLI 里，桌宠只负责调用，
@@ -201,16 +260,32 @@
     BOOL enabled = CCBridgeEnabled();
     [self updateManagedSlackAdapter:enabled];
     if (!enabled) {
+        if (!self.bridgeMonitor && !self.bridgeSessions && !self.quotaView.bridgeActivityProfileIDs.count) return;
+        self.bridgeMonitor = nil;
+        self.bridgeDeliveryCache = nil;
         self.bridgeSessions = nil;
         self.bridgeRecentDeliveries = nil;
         self.bridgePendingCounts = nil;
         self.bridgeSentStamp = nil;
-        self.quotaView.bridgeActivityProfileIDs = [NSSet set];
-        self.quotaView.needsDisplay = YES;
+        if (self.quotaView.bridgeActivityProfileIDs.count) {
+            self.quotaView.bridgeActivityProfileIDs = [NSSet set];
+            if (!self.quotaView.hidden) self.quotaView.needsDisplay = YES;
+        }
         [self refreshBridgeBadge];
         return;
     }
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    if (!self.bridgeMonitor && [NSFileManager.defaultManager fileExistsAtPath:CCBridgeStateDirectory()]) {
+        self.bridgeMonitor = [CCPetsBridgeMonitor new];
+        self.bridgeMonitor.owner = self;
+    }
+    // 积压的会话可能直接退出，最近送达也会到期。这两种情况保持原来的检查时效。
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    NSDictionary *oldest = self.bridgeRecentDeliveries.lastObject;
+    BOOL expired = oldest && [oldest[@"at"] doubleValue] < now - BridgeRecentWindow;
+    if (timer && self.bridgeMonitor.stream && self.bridgeSessions && !self.bridgePendingCounts.count &&
+        !expired && uptime < self.bridgeReconcileAt) return;
+    self.bridgeReconcileAt = uptime + StateReconcileInterval;
     NSString *directory = CCBridgeStateDirectory();
     self.bridgeSessions = CCBridgeSessions();
     NSDate *stamp = [NSFileManager.defaultManager attributesOfItemAtPath:
@@ -226,7 +301,8 @@
     self.bridgeRecentDeliveries = recent;
     // 只算仍在线的会话：已退出会话的积压已经投不出去，提醒也无从处理。
     NSMutableDictionary<NSString *, NSNumber *> *pending = [NSMutableDictionary dictionary];
-    [CCBridgePendingCounts() enumerateKeysAndObjectsUsingBlock:^(NSString *session, NSNumber *count, BOOL *stop) {
+    NSDictionary *counts = CCBridgePendingCounts();
+    [counts enumerateKeysAndObjectsUsingBlock:^(NSString *session, NSNumber *count, BOOL *stop) {
         if (self.bridgeSessions[session]) pending[session] = count;
     }];
     self.bridgePendingCounts = pending;
@@ -245,7 +321,7 @@
     }
     if (![self.quotaView.bridgeActivityProfileIDs isEqualToSet:bridgeProfiles]) {
         self.quotaView.bridgeActivityProfileIDs = bridgeProfiles;
-        self.quotaView.needsDisplay = YES;
+        if (!self.quotaView.hidden) self.quotaView.needsDisplay = YES;
     }
     [self notifyNewBridgeDeliveries];
     [self refreshBridgeBadge];

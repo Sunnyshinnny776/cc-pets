@@ -45,6 +45,11 @@ if ! mv "${STAGING_APP}" "${TARGET_APP}"; then
   exit 1
 fi
 
+# 在安装进程里一次性解码默认精灵图，缓存不可写时桌宠仍能直接加载原图。
+if [[ -f "$TARGET_APP/Contents/Resources/BundledPets/ByteMochi/spritesheet.webp" ]]; then
+  "$TARGET_APP/Contents/MacOS/cc-pets" --prepare-bundled-frames || true
+fi
+
 # 装进去的 App 是拷贝，自己找不到 npm 包在哪；留个记号让诊断页能对上包的版本和 hook 路径。
 APP_SUPPORT_DIR="${CC_PETS_APPLICATION_SUPPORT_DIR:-${HOME}/Library/Application Support/CC Pets}"
 if [[ ! -f "${APP_SUPPORT_DIR}/package-dir" || "$(<"${APP_SUPPORT_DIR}/package-dir")" != "${PROJECT_DIR}" ]]; then

@@ -1,6 +1,8 @@
 #import "CCPetsUsage+Internal.h"
 #import "CCPetsPaths.h"
 #import "CCPetsProfiles.h"
+#import <sys/stat.h>
+#import <errno.h>
 
 #pragma mark - 按模型的用量
 
@@ -106,20 +108,20 @@ static NSDictionary<NSString *, NSDictionary *> *CodexModelDays(NSTimeInterval s
             }
         }
     }
-    // 窗口之外的会话缓存和 partial 分片没人再读，顺手清掉。
-    PruneTokenCache(cache, urls, [NSSet set]);
+    // 窗口之外的会话缓存没人再读，顺手清掉。
+    PruneTokenCache(cache, urls);
     return result;
 }
 
 // Claude：先按请求去重（跨文件、同请求多行取逐字段最大值），再按"日 × 模型"落桶，日是 DayLabel。
 static NSDictionary<NSString *, NSDictionary *> *ClaudeModelDays(NSTimeInterval start,
-    NSTimeInterval end, NSMutableDictionary *cache, NSURL *projectsURL) {
+    NSTimeInterval end, NSMutableDictionary *cache, NSURL *projectsURL, BOOL *incomplete) {
     NSArray<NSURL *> *urls = RecentClaudeTranscriptURLs(projectsURL, start);
     NSMutableArray<NSData *> *recordSets = [NSMutableArray arrayWithCapacity:urls.count];
     NSMutableSet<NSString *> *livePaths = [NSMutableSet setWithCapacity:urls.count];
-    for (NSURL *url in urls) {
+    for (NSURL *url in urls) @autoreleasepool {
         [livePaths addObject:url.path];
-        NSData *records = ClaudeRecordsForFile(url, cache);
+        NSData *records = ClaudeRecordsForFile(url, cache, incomplete);
         if (records.length > 0) [recordSets addObject:records];
     }
     PruneClaudeRecordCache(cache, livePaths);
@@ -194,66 +196,195 @@ typedef struct {
     unsigned long long tokens;
 } GeminiTokenSample;
 
-static NSDictionary *AntigravityTranscriptDays(NSURL *url, NSMutableDictionary *geminiSamplesByDay) {
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-    if (!handle) return nil;
-    NSMutableDictionary<NSNumber *, NSDictionary *> *requests = [NSMutableDictionary dictionary];
-    // The transcript stores the uncached input and cache reads as separate fields.
-    static const char modelSource[] = "\"MODEL\"";
-    NSData *marker = [NSData dataWithBytes:modelSource length:sizeof(modelSource) - 1];
-    @try {
-        EnumerateUsageLines(handle, YES, ^(NSData *line) {
-            @autoreleasepool {
-                if ([line rangeOfData:marker options:0 range:NSMakeRange(0, line.length)].location == NSNotFound) return;
-                id value = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-                if (![value isKindOfClass:NSDictionary.class]) return;
-                NSDictionary *record = value;
-                if (![record[@"source"] isEqual:@"MODEL"] || ![record[@"status"] isEqual:@"DONE"]) return;
-                if (![record[@"input_tokens"] isKindOfClass:NSNumber.class] &&
-                    ![record[@"cache_read_tokens"] isKindOfClass:NSNumber.class] &&
-                    ![record[@"cache_write_tokens"] isKindOfClass:NSNumber.class] &&
-                    ![record[@"output_tokens"] isKindOfClass:NSNumber.class]) return;
-                NSNumber *step = [record[@"step_index"] isKindOfClass:NSNumber.class] ? record[@"step_index"] : nil;
-                NSString *model = [record[@"model"] isKindOfClass:NSString.class] ? record[@"model"] : nil;
-                NSDate *date = ISO8601Timestamp(record[@"created_at"]);
-                if (!step || !date || IsPseudoModelName(model)) return;
-                unsigned long long output = AntigravityCount(record[@"output_tokens"]);
-                requests[step] = @{@"date": date, @"model": model,
-                    @"counts": ModelCountsMake(AntigravityCount(record[@"input_tokens"]),
-                        AntigravityCount(record[@"cache_read_tokens"]),
-                        AntigravityCount(record[@"cache_write_tokens"]), output,
-                        MIN(output, AntigravityCount(record[@"thinking_tokens"])), 1)};
-            }
-        });
-    } @catch (NSException *exception) {
-        return nil;
-    } @finally {
-        [handle closeFile];
+// 每个转录内，同一 step_index 以最后一条有效的 MODEL/DONE 为准。
+// 只缓存定长用量记录和模型名，不保存提示词、工具输出或未写完的日志。
+typedef struct {
+    uint64_t step, modelIndex;
+    NSTimeInterval timestamp;
+    uint64_t input, cacheRead, cacheWrite, output, reasoning;
+} AntigravityRequest;
+
+static BOOL ParseAntigravityRequest(NSData *line, NSMutableArray<NSString *> *models,
+    AntigravityRequest *request) {
+    static NSData *marker;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ marker = [@"\"MODEL\"" dataUsingEncoding:NSUTF8StringEncoding]; });
+    if ([line rangeOfData:marker options:0 range:NSMakeRange(0, line.length)].location == NSNotFound) return NO;
+    NSDictionary *record = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
+    if (![record isKindOfClass:NSDictionary.class] || ![record[@"source"] isEqual:@"MODEL"] ||
+        ![record[@"status"] isEqual:@"DONE"]) return NO;
+    if (![record[@"input_tokens"] isKindOfClass:NSNumber.class] &&
+        ![record[@"cache_read_tokens"] isKindOfClass:NSNumber.class] &&
+        ![record[@"cache_write_tokens"] isKindOfClass:NSNumber.class] &&
+        ![record[@"output_tokens"] isKindOfClass:NSNumber.class]) return NO;
+    NSNumber *step = record[@"step_index"];
+    NSString *model = record[@"model"];
+    NSDate *date = ISO8601Timestamp(record[@"created_at"]);
+    if (![step isKindOfClass:NSNumber.class] || !date ||
+        ![model isKindOfClass:NSString.class] || IsPseudoModelName(model)) return NO;
+    NSUInteger index = [models indexOfObject:model];
+    if (index == NSNotFound) {
+        index = models.count;
+        [models addObject:model];
     }
+    uint64_t output = AntigravityCount(record[@"output_tokens"]);
+    *request = (AntigravityRequest){step.unsignedLongLongValue, index, date.timeIntervalSince1970,
+        AntigravityCount(record[@"input_tokens"]), AntigravityCount(record[@"cache_read_tokens"]),
+        AntigravityCount(record[@"cache_write_tokens"]), output,
+        MIN(output, AntigravityCount(record[@"thinking_tokens"]))};
+    return YES;
+}
+
+static NSDictionary *AntigravityTranscriptDays(NSData *records, NSArray<NSString *> *names,
+    NSMutableDictionary *geminiSamplesByDay) {
     NSCalendar *calendar = NSCalendar.currentCalendar;
-    NSMutableDictionary<NSString *, NSMutableDictionary *> *days = [NSMutableDictionary dictionary];
-    for (NSDictionary *request in requests.allValues) {
-        NSString *day = DayLabel([calendar startOfDayForDate:request[@"date"]].timeIntervalSince1970);
-        NSString *model = request[@"model"];
+    NSMutableDictionary *days = [NSMutableDictionary dictionary];
+    const AntigravityRequest *items = records.bytes;
+    NSString *day = nil;
+    NSTimeInterval dayStart = 0, dayEnd = 0;
+    for (NSUInteger i = 0; i < records.length / sizeof(*items); i++) @autoreleasepool {
+        const AntigravityRequest *r = &items[i];
+        if (r->modelIndex >= names.count || !isfinite(r->timestamp)) return nil;
+        if (!day || r->timestamp < dayStart || r->timestamp >= dayEnd) {
+            NSDate *date = [NSDate dateWithTimeIntervalSince1970:r->timestamp];
+            NSDate *start = [calendar startOfDayForDate:date];
+            dayStart = start.timeIntervalSince1970;
+            dayEnd = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:start options:0].timeIntervalSince1970;
+            day = DayLabel(dayStart);
+        }
+        NSString *model = names[r->modelIndex];
+        NSDictionary *usage = ModelCountsMake(r->input, r->cacheRead, r->cacheWrite, r->output, r->reasoning, 1);
         if (IsGeminiModel(model)) {
             NSMutableData *samples = geminiSamplesByDay[day];
             if (!samples) geminiSamplesByDay[day] = samples = [NSMutableData data];
-            GeminiTokenSample sample = {[request[@"date"] timeIntervalSince1970], CCPetsTotalTokens(request[@"counts"])};
+            GeminiTokenSample sample = {r->timestamp, CCPetsTotalTokens(usage)};
             [samples appendBytes:&sample length:sizeof(sample)];
         }
         NSMutableDictionary *models = days[day] ?: (days[day] = [NSMutableDictionary dictionary]);
         NSMutableDictionary *counts = models[model] ?: (models[model] = [NSMutableDictionary dictionary]);
-        AddModelCounts(counts, request[@"counts"]);
+        AddModelCounts(counts, usage);
     }
     return days;
 }
 
+static BOOL ValidAntigravityTotals(NSDictionary *entry) {
+    NSDictionary *days = entry[@"days"];
+    NSDictionary *samples = entry[@"geminiSamplesByDay"];
+    if (![days isKindOfClass:NSDictionary.class] || ![samples isKindOfClass:NSDictionary.class]) return NO;
+    for (NSString *day in days) {
+        NSDictionary *models = days[day];
+        if (![models isKindOfClass:NSDictionary.class]) return NO;
+        for (NSString *name in models) {
+            NSDictionary *counts = models[name];
+            if (![counts isKindOfClass:NSDictionary.class]) return NO;
+            for (NSString *key in counts) if (![counts[key] isKindOfClass:NSNumber.class]) return NO;
+        }
+    }
+    for (NSData *data in samples.allValues) {
+        if (![data isKindOfClass:NSData.class] || data.length % sizeof(GeminiTokenSample)) return NO;
+    }
+    return YES;
+}
+
+static BOOL ValidAntigravityIndex(NSDictionary *entry) {
+    NSData *records = entry[@"records"];
+    if (![entry[@"v"] isEqual:@1] || ![records isKindOfClass:NSData.class] ||
+        records.length % sizeof(AntigravityRequest) ||
+        ![entry[@"models"] isKindOfClass:NSArray.class] ||
+        ![entry[@"size"] isKindOfClass:NSNumber.class] ||
+        ![entry[@"offset"] isKindOfClass:NSNumber.class] ||
+        [entry[@"offset"] unsignedLongLongValue] > [entry[@"size"] unsignedLongLongValue] ||
+        ![entry[@"anchor"] isKindOfClass:NSData.class] || !ValidAntigravityTotals(entry)) return NO;
+    for (id name in entry[@"models"]) if (![name isKindOfClass:NSString.class]) return NO;
+    return [entry[@"digest"] isEqual:UsageRecordDigest(records)];
+}
+
+// 先在私有副本上合并追加内容。短读、轮转或原地改写时放弃本轮，保留旧结果供下次重试。
+static NSDictionary *ReadAntigravityTranscript(NSURL *url, const struct stat *info,
+    NSString *timeZone, NSDictionary *entry) {
+    unsigned long long size = info->st_size;
+    NSNumber *mtime = @(info->st_mtimespec.tv_sec * 1000000000LL + info->st_mtimespec.tv_nsec);
+    BOOL resume = ValidAntigravityIndex(entry) && [entry[@"device"] isEqual:@(info->st_dev)] &&
+        [entry[@"inode"] isEqual:@(info->st_ino)] && [entry[@"timeZone"] isEqual:timeZone];
+    unsigned long long previousSize = resume ? [entry[@"size"] unsignedLongLongValue] : 0;
+    if (resume && previousSize == size && [entry[@"mtime"] isEqual:mtime]) return entry;
+
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+    if (!handle) return nil;
+    int fd = handle.fileDescriptor;
+    struct stat opened;
+    if (fstat(fd, &opened) || opened.st_ino != info->st_ino || opened.st_dev != info->st_dev ||
+        opened.st_size < info->st_size) {
+        [handle closeFile];
+        return nil;
+    }
+    resume = resume && previousSize < size &&
+        [entry[@"anchor"] isEqual:UsageSessionAnchor(fd, previousSize)];
+    unsigned long long offset = resume ? [entry[@"offset"] unsignedLongLongValue] : 0;
+    NSData *anchor = UsageSessionAnchor(fd, info->st_size);
+    if (!anchor || (offset && ![handle seekToOffset:offset error:nil])) {
+        [handle closeFile];
+        return nil;
+    }
+    NSMutableData *records = resume ? [entry[@"records"] mutableCopy] : [NSMutableData data];
+    NSMutableArray *names = resume ? [entry[@"models"] mutableCopy] : [NSMutableArray array];
+    // 很多追加只包含工具消息，出现有效用量时才构建 step 到下标的映射。
+    __block NSMutableDictionary<NSNumber *, NSNumber *> *slots = nil;
+    void (^consume)(NSData *) = ^(NSData *line) {
+        AntigravityRequest request;
+        if (!ParseAntigravityRequest(line, names, &request)) return;
+        if (!slots) {
+            const AntigravityRequest *items = records.bytes;
+            slots = [NSMutableDictionary dictionaryWithCapacity:records.length / sizeof(*items)];
+            for (NSUInteger i = 0; i < records.length / sizeof(*items); i++) {
+                slots[@(items[i].step)] = @(i);
+            }
+        }
+        NSNumber *key = @(request.step);
+        NSNumber *slot = slots[key];
+        if (slot) {
+            NSUInteger index = slot.unsignedIntegerValue;
+            [records replaceBytesInRange:NSMakeRange(index * sizeof(request), sizeof(request)) withBytes:&request];
+        } else {
+            slots[key] = @(records.length / sizeof(request));
+            [records appendBytes:&request length:sizeof(request)];
+        }
+    };
+    unsigned long long consumed = 0;
+    NSData *tail = nil;
+    BOOL complete = ReadUsageLinesWithTail(handle, size - offset, consume, &consumed, &tail);
+    struct stat after;
+    BOOL stable = complete && !lstat(url.fileSystemRepresentation, &after) && after.st_ino == info->st_ino &&
+        after.st_dev == info->st_dev && after.st_size >= info->st_size &&
+        (after.st_size > info->st_size || (after.st_mtimespec.tv_sec == info->st_mtimespec.tv_sec &&
+            after.st_mtimespec.tv_nsec == info->st_mtimespec.tv_nsec)) &&
+        [anchor isEqual:UsageSessionAnchor(fd, info->st_size)];
+    [handle closeFile];
+    if (!stable) return nil;
+
+    // 兼容最后一行已是完整 JSON 但没有换行的转录。只将它纳入本轮展示，
+    // 断点和索引均停在上一个换行，补写时重新判断这一行。
+    NSData *committed = [records copy];
+    NSArray *committedNames = [names copy];
+    if (tail.length) consume(tail);
+    BOOL reuseTotals = resume && !slots && offset == previousSize;
+    NSMutableDictionary *samples = reuseTotals ? entry[@"geminiSamplesByDay"] : [NSMutableDictionary dictionary];
+    NSDictionary *days = reuseTotals ? entry[@"days"] : AntigravityTranscriptDays(records, names, samples);
+    if (!days) return nil;
+    return @{@"v": @1, @"device": @(info->st_dev), @"inode": @(info->st_ino), @"mtime": mtime,
+        @"size": @(size), @"offset": @(offset + consumed), @"anchor": anchor, @"timeZone": timeZone,
+        @"records": committed, @"digest": UsageRecordDigest(committed), @"models": committedNames,
+        @"days": days, @"geminiSamplesByDay": samples};
+}
+
 static NSDictionary *AntigravityModelDays(NSTimeInterval start, NSTimeInterval end,
-    NSMutableDictionary *cache, NSURL *brainURL, NSDictionary *windowStarts, NSMutableDictionary *windowTokens) {
+    NSMutableDictionary *cache, NSURL *brainURL, NSDictionary *windowStarts, NSMutableDictionary *windowTokens,
+    BOOL *incomplete, BOOL *cacheChanged) {
     NSFileManager *files = NSFileManager.defaultManager;
+    NSError *listingError = nil;
     NSArray<NSURL *> *sessions = [files contentsOfDirectoryAtURL:brainURL
         includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
-        options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+        options:NSDirectoryEnumerationSkipsHiddenFiles error:&listingError];
     NSString *first = DayLabel(start), *last = DayLabel(end);
     NSString *timeZone = NSTimeZone.localTimeZone.name;
     NSMutableDictionary *partialDays = [NSMutableDictionary dictionary];
@@ -263,39 +394,50 @@ static NSDictionary *AntigravityModelDays(NSTimeInterval start, NSTimeInterval e
         if (![boundary isEqualToDate:midnight]) partialDays[key] = DayLabel(midnight.timeIntervalSince1970);
     }
     NSMutableSet<NSString *> *live = [NSMutableSet set];
+    if (!sessions && listingError.code != NSFileReadNoSuchFileError) {
+        // 目录临时不可读时，只展示上次的统计，不清空索引或写入不完整的历史。
+        *incomplete = YES;
+        [live addObjectsFromArray:cache.allKeys];
+    }
     NSMutableDictionary<NSString *, NSMutableDictionary *> *days = [NSMutableDictionary dictionary];
     for (NSURL *session in sessions) {
         @autoreleasepool {
             NSDictionary *sessionInfo = [session resourceValuesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey] error:nil];
-            if (![sessionInfo[NSURLIsDirectoryKey] boolValue] || [sessionInfo[NSURLIsSymbolicLinkKey] boolValue]) continue;
             NSURL *url = [session URLByAppendingPathComponent:@".system_generated/logs/transcript.jsonl"];
-            NSDictionary *info = [files attributesOfItemAtPath:url.path error:nil];
-            NSDate *modified = info[NSFileModificationDate];
-            if (![info[NSFileType] isEqual:NSFileTypeRegular] || !modified || modified.timeIntervalSince1970 < start) continue;
-            [live addObject:url.path];
-            NSNumber *size = info[NSFileSize];
+            if (!sessionInfo) {
+                *incomplete = YES;
+                [live addObject:url.path];
+                continue;
+            }
+            if (![sessionInfo[NSURLIsDirectoryKey] boolValue] || [sessionInfo[NSURLIsSymbolicLinkKey] boolValue]) continue;
             NSDictionary *entry = cache[url.path];
-            NSDictionary *transcriptDays = [entry[@"days"] isKindOfClass:NSDictionary.class] ? entry[@"days"] : nil;
-            NSDictionary *samplesByDay = entry[@"geminiSamplesByDay"];
-            // 旧缓存按天计数，仅当窗口需要切分这份转录时才补读时间戳。
-            BOOL needsSamples = NO;
-            if (!samplesByDay) {
-                for (NSString *day in partialDays.allValues) {
-                    if (transcriptDays[day]) {
-                        needsSamples = YES;
-                        break;
-                    }
+            struct stat info;
+            BOOL found = lstat(url.fileSystemRepresentation, &info) == 0;
+            if (!found && errno == ENOENT) continue;
+            if (found && (!S_ISREG(info.st_mode) || info.st_mtimespec.tv_sec < start)) continue;
+            [live addObject:url.path];
+            NSDictionary *current = found ? ReadAntigravityTranscript(url, &info, timeZone, entry) : nil;
+            if (!current) {
+                *incomplete = YES;
+            } else if (current != entry) {
+                cache[url.path] = current;
+                *cacheChanged = YES;
+            }
+        }
+    }
+    for (NSString *path in cache.allKeys) {
+        @autoreleasepool {
+            if (![live containsObject:path]) {
+                if (!*incomplete) {
+                    [cache removeObjectForKey:path];
+                    *cacheChanged = YES;
                 }
+                continue;
             }
-            if (needsSamples || ![entry[@"modified"] isEqual:modified] || ![entry[@"size"] isEqual:size] ||
-                ![entry[@"timeZone"] isEqual:timeZone] || !transcriptDays) {
-                NSMutableDictionary *samples = [NSMutableDictionary dictionary];
-                transcriptDays = AntigravityTranscriptDays(url, samples);
-                if (!transcriptDays) continue;
-                samplesByDay = samples;
-                cache[url.path] = @{@"modified": modified, @"size": size, @"timeZone": timeZone,
-                    @"days": transcriptDays, @"geminiSamplesByDay": samples};
-            }
+            NSDictionary *current = cache[path];
+            if (*incomplete && !ValidAntigravityTotals(current)) continue;
+            NSDictionary *transcriptDays = current[@"days"];
+            NSDictionary *samplesByDay = current[@"geminiSamplesByDay"];
             for (NSString *key in partialDays) {
                 NSData *data = samplesByDay[partialDays[key]];
                 const GeminiTokenSample *samples = data.bytes;
@@ -315,9 +457,6 @@ static NSDictionary *AntigravityModelDays(NSTimeInterval start, NSTimeInterval e
                 }
             }
         }
-    }
-    for (NSString *path in cache.allKeys) {
-        if (![live containsObject:path]) [cache removeObjectForKey:path];
     }
     return days;
 }
@@ -437,9 +576,12 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
 
     NSMutableDictionary *windowTokens = [NSMutableDictionary dictionary];
     NSDictionary<NSString *, NSDictionary *> *fresh;
-    if (isClaude) fresh = ClaudeModelDays(start, end, cache, sourceURL);
+    BOOL incomplete = NO;
+    BOOL cacheChanged = NO;
+    if (isClaude) fresh = ClaudeModelDays(start, end, cache, sourceURL, &incomplete);
     else if (isCodex) fresh = CodexModelDays(start, end, cache, sourceURL);
-    else fresh = AntigravityModelDays(start, end, cache, sourceURL, windowStarts, windowTokens);
+    else fresh = AntigravityModelDays(start, end, cache, sourceURL, windowStarts, windowTokens,
+        &incomplete, &cacheChanged);
     NSDictionary *backgroundDays = isCodex ? CodexBackgroundModelDays(canonicalHome, start, end) : @{};
 
     NSMutableDictionary *archivedDays = [archive[@"days"] mutableCopy];
@@ -511,9 +653,10 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
         }
     }
     archive[@"days"] = archivedDays;
-    SaveTokenSummaryCache(cache, cachePath);
-    if (archiveChanged) SaveTokenSummaryCache(archive, archivePath);
+    if (!antigravitySubdirectory || cacheChanged) SaveTokenSummaryCache(cache, cachePath);
+    if (archiveChanged && !incomplete) SaveTokenSummaryCache(archive, archivePath);
     NSMutableDictionary *result = [@{@"models": totals, @"daily": daily} mutableCopy];
+    if (incomplete) result[@"incomplete"] = @YES;
     for (NSString *key in windowStarts) {
         result[key] = @{@"total_tokens": windowTokens[key] ?: @0};
     }
@@ -550,7 +693,7 @@ static NSDictionary *AntigravityTokenUsage(NSString *provider, NSString *configD
     @synchronized (CCPetsProfileProviderAntigravity) {
         history = ModelUsageAtHome(provider, configDirectory, start.timeIntervalSince1970, end.timeIntervalSince1970, windowStarts);
     }
-    if (![history[@"models"] count]) return nil;
+    if (![history[@"models"] count]) return [history[@"incomplete"] boolValue] ? @{@"incomplete": @YES} : nil;
     NSDictionary *windows = CalendarMonthWindows(end.timeIntervalSince1970);
     NSMutableArray<NSDictionary *> *series = [NSMutableArray array];
     NSMutableArray<NSDictionary *> *month = [NSMutableArray array];
@@ -573,6 +716,7 @@ static NSDictionary *AntigravityTokenUsage(NSString *provider, NSString *configD
             [windows[@"previousMonthEnd"] doubleValue]), @"monthDaily": month,
         @"monthComparableEndsAt": windows[@"monthComparableEnd"]} mutableCopy];
     for (NSString *key in windowStarts) usage[key] = history[key];
+    if ([history[@"incomplete"] boolValue]) usage[@"incomplete"] = @YES;
     return usage;
 }
 

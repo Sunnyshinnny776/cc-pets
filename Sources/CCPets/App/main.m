@@ -6,6 +6,7 @@
 #import "CCPetsPaths.h"
 #import "CCPetsPhrases.h"
 #import "CCPetsPreviews.h"
+#import "CCPetsPetCatalog.h"
 #import "CCPetsQuotaHistory.h"
 #import "CCPetsUsage.h"
 #import "CCPetsVersion.h"
@@ -17,6 +18,8 @@
 #import "CCPetsDoctor.h"
 #import "CCPetsOpenCommand.h"
 #import "CCPetsPetStore.h"
+#import "CCPetsStudioCLI.h"
+#import "CCPetsFrameStore.h"
 #import "CCPetsCLISupport.h"
 #import "CCPetsTerminalFocus.h"
 #import "CCPetsProfiles.h"
@@ -28,8 +31,15 @@
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 5 && !strcmp(argv[1], "--decode-pet-preview"))
+            return CCPetsDecodePreview(atoi(argv[2]), atoi(argv[3]), !strcmp(argv[4], "idle"));
         // 下面这些都是命令行入口，输出语言跟终端走；真正启动桌宠前再切回 App 的语言规则。
         CCPetsUseCommandLineLanguage(YES);
+        if (argc == 2 && strcmp(argv[1], "--prepare-bundled-frames") == 0) {
+            NSString *path = [NSBundle.mainBundle.resourcePath
+                stringByAppendingPathComponent:@"BundledPets/ByteMochi/spritesheet.webp"];
+            return PreparePetFrames(path, 9) ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
         if (argc > 1 && strcmp(argv[1], "--agy-bridge-title") == 0) {
             return CCBridgePrintAntigravityTitle(argc > 2 ? @(argv[2]) : nil);
         }
@@ -47,6 +57,11 @@ int main(int argc, const char *argv[]) {
             NSMutableArray<NSString *> *arguments = [NSMutableArray array];
             for (int index = 2; index < argc; index++) [arguments addObject:@(argv[index])];
             return CCPetsOpenMain(arguments);
+        }
+        if (argc > 1 && strcmp(argv[1], "studio") == 0) {
+            NSMutableArray *arguments = [NSMutableArray array];
+            for (int i = 2; i < argc; i++) [arguments addObject:@(argv[i])];
+            return CCPetsStudioMain(arguments);
         }
         if (argc > 1 && strcmp(argv[1], "pet") == 0) {
             NSMutableArray<NSString *> *arguments = [NSMutableArray array];
