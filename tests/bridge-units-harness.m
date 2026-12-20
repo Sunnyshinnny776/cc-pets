@@ -61,6 +61,9 @@ int main(int argc, const char *argv[]) {
         Check(CCBridgePatternsOverlap(nil, @"src/a.md", @"src/**/*.ts"), @"不知道是文件还是目录时宁可多报");
 
         // 进程识别：argv 保留边界，路径里的空格不影响判断；其余参数里出现 claude 不算。
+        Check(CCBridgeArgumentsMatchProvider(@"Slack", @[@"/path/cc-pets-remote", @"slack", @"connect", @"--managed"]), @"managed Slack helper is live");
+        Check(!CCBridgeArgumentsMatchProvider(@"Slack", @[@"/path/cc-pets-remote", @"other", @"connect"]), @"another provider is not a Slack session");
+        Check(!CCBridgeArgumentsMatchProvider(@"Slack", @[@"/path/cc-pets-remote", @"slack", @"configure"]), @"configuration helper is not a Slack session");
         Check(CCBridgeArgumentsMatchProvider(@"Claude", @[@"/Users/x/Library/Application Support/Claude/claude-code/1.0/claude", @"--resume"]),
             @"路径含空格的 claude 应被识别");
         Check(CCBridgeArgumentsMatchProvider(@"Claude", @[@"node", @"/opt/my tools/node_modules/@anthropic-ai/claude-code/cli.js"]),

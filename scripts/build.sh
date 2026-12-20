@@ -4,8 +4,56 @@ set -eu
 SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
 source "${PROJECT_DIR}/scripts/i18n.zsh"
+# Registry packages already contain the two signed executables. Every build/repair
+# entry point comes through here, including installs with skipped lifecycle scripts.
+if [[ ! -f "${PROJECT_DIR}/Sources/CCPets/App/main.m" ]]; then
+  runtime="${PROJECT_DIR}/.build/release"
+  packed="${PROJECT_DIR}/.build/npm-runtime"
+  if [[ ! -d "$runtime" && -d "$packed" ]]; then
+    # Expose the runtime at the existing hook path only after verification.
+    # A concurrent first launch may already have completed the same rename.
+    if /bin/zsh "${SCRIPT_DIR}/verify-release.zsh" "$packed" && mv "$packed" "$runtime"; then
+      exit 0
+    fi
+  fi
+  exec /bin/zsh "${SCRIPT_DIR}/verify-release.zsh" "$runtime"
+fi
 source "${PROJECT_DIR}/scripts/compile-cached.zsh"
 BUILD_DIR="${PROJECT_DIR}/.build/release"
+REMOTE_FLAGS=()
+if [[ "${1:-}" == --universal ]]; then
+  BUILD_DIR="${2:?missing release staging directory}"
+  helper_asset="${PROJECT_DIR}/Resources/RemoteHelper/cc-pets-remote"
+  helper_hash="$(<"${helper_asset:h}/sha256")"
+  /usr/bin/shasum -a 256 --check --status <<< "$helper_hash  $helper_asset"
+  child_hashes=()
+  for arch in arm64 x86_64; do
+    cdhash="$(/usr/bin/codesign -d --arch "$arch" --verbose=4 "$helper_asset" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"
+    [[ "$cdhash" =~ '^[[:xdigit:]]{40}$' ]] || exit 1
+    child_hashes+=("cdhash H\"$cdhash\"")
+  done
+  child_requirement="${(j: or :)child_hashes}"
+  REMOTE_FLAGS=(-arch arm64 -arch x86_64 "-DCC_PETS_REMOTE_RELEASE_HASH=\"$helper_hash\""
+    "-DCC_PETS_REMOTE_CHILD_REQUIREMENT=\"${child_requirement//\"/\\\"}\"")
+else
+  # The helper can only pin the hosts after they are signed. A local build
+  # key lets those hosts authenticate the resulting helper pin in return.
+  key_dir="$PROJECT_DIR/.build/remote-dev-signing"
+  mkdir -p -m 700 "$key_dir"
+  dev_key="$key_dir/key.pem"
+  if [[ ! -s "$dev_key" ]]; then
+    (
+      umask 077
+      scratch="$(mktemp -d "$key_dir/.new.XXXXXX")"
+      trap 'rm -rf -- "$scratch"' EXIT
+      /usr/bin/openssl ecparam -name prime256v1 -genkey -noout -out "$scratch/key.pem"
+      ln "$scratch/key.pem" "$dev_key" || [[ -s "$dev_key" ]]
+    )
+  fi
+  dev_public="$(set -o pipefail; /usr/bin/openssl ec -in "$dev_key" -pubout -outform DER 2>/dev/null | tail -c 65 | /usr/bin/base64)"
+  [[ ${#dev_public} == 88 ]] || exit 1
+  REMOTE_FLAGS=("-DCC_PETS_REMOTE_DEV_PUBLIC_KEY=\"$dev_public\"")
+fi
 CACHE_DIR="${PROJECT_DIR}/.build/clang-cache"
 APP_DIR="${BUILD_DIR}/CC Pets.app"
 APP_MACOS_DIR="${APP_DIR}/Contents/MacOS"
@@ -22,9 +70,12 @@ if [[ "${CC_PETS_STRICT:-0}" == "1" ]]; then
   WARNING_FLAGS+=(-Werror)
 fi
 
-# 源码按模块分子目录存放：递归收集 .m，并把每个含头文件的目录加进 -I，
+# 源码按模块分子目录存放：递归收集 .m 和 .c，并把每个含头文件的目录加进 -I，
 # 这样 #import "CCPetsXxx.h" 不用写相对路径，文件挪目录也不用改这里。
-SOURCES=("${PROJECT_DIR}"/Sources/CCPets/**/*.m(N))
+SOURCES=("${PROJECT_DIR}"/Sources/CCPets/**/*.(m|c)(N))
+# The host only reads non-secret configuration and connection status.
+SOURCES=("${(@)SOURCES:#*/CCPetsBridgeSlack.m}")
+SOURCES=("${(@)SOURCES:#*/CCPetsBridgeSlackFiles.m}")
 HEADERS=("${PROJECT_DIR}"/Sources/CCPets/**/*.h(N))
 INCLUDE_FLAGS=(-I${^${(u)HEADERS:h}})
 if (( ${#SOURCES[@]} == 0 )); then
@@ -33,6 +84,7 @@ if (( ${#SOURCES[@]} == 0 )); then
 fi
 
 CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
+  -DCC_PETS_SLACK_CLIENT_ONLY=1 "${REMOTE_FLAGS[@]}" \
   -fobjc-arc \
   -fmodules-cache-path="${CACHE_DIR}" \
   -mmacosx-version-min=13.0 \
@@ -43,7 +95,7 @@ CLANG_MODULE_CACHE_PATH="${CACHE_DIR}" cc_pets_compile \
   -framework Cocoa \
   -framework CoreServices \
   -framework ImageIO \
-  -framework IOKit \
+  -framework Security -framework IOKit \
   -framework QuartzCore \
   -framework UserNotifications \
   -lsqlite3 \
@@ -68,6 +120,8 @@ for ide_plugin in cc-pets-terminal.zip cc-pets-terminal.vsix; do
   cp "${PROJECT_DIR}/Resources/IDEPlugins/${ide_plugin}" "${BUILD_DIR}/IDEPlugins/"
   cp "${PROJECT_DIR}/Resources/IDEPlugins/${ide_plugin}" "${APP_RESOURCES_DIR}/IDEPlugins/"
 done
+/usr/bin/ditto "${PROJECT_DIR}/Resources/ClaudeMarketplace" "${BUILD_DIR}/ClaudeMarketplace"
+/usr/bin/ditto "${PROJECT_DIR}/Resources/ClaudeMarketplace" "${APP_RESOURCES_DIR}/ClaudeMarketplace"
 # 默认台词。代码里不再留内置词库，这个文件就是默认台词的唯一来源，
 # 首次启动时被拷到 ~/.cc-pets/phrases.txt。
 # 裸二进制旁边也放一份：直接跑 .build/release/cc-pets 时没有 app bundle。
@@ -85,6 +139,8 @@ for LPROJ_DIR in "${PROJECT_DIR}"/Resources/*.lproj(N/); do
   cp -R "${LPROJ_DIR}" "${BUILD_DIR}/${LPROJ_DIR:t}"
 done
 cc_pets_publish_binary "${BUILD_DIR}/cc-pets" "${APP_MACOS_DIR}/cc-pets"
+cp "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" "${APP_RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
+rm -f "${APP_RESOURCES_DIR}/tomlc17-LICENSE.txt"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
 cp "${PROJECT_DIR}/Resources/AppIcon.icns" "${APP_RESOURCES_DIR}/AppIcon.icns"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${PACKAGE_VERSION}" "${APP_DIR}/Contents/Info.plist"
@@ -96,8 +152,15 @@ for LOCALIZATION in ${(u)LOCALIZATIONS}; do
   /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations: string ${LOCALIZATION}" \
     "${APP_DIR}/Contents/Info.plist"
 done
+if [[ "${1:-}" == --universal ]]; then
+  mkdir -p "${APP_DIR}/Contents/Helpers"
+  /usr/bin/ditto "$helper_asset" "${APP_DIR}/Contents/Helpers/cc-pets-remote"
+fi
 /usr/bin/codesign --force --sign - "${APP_DIR}" >/dev/null
 /usr/bin/codesign --verify --strict "${APP_DIR}"
+if [[ "${1:-}" != --universal ]]; then
+  /bin/zsh "${SCRIPT_DIR}/build-remote-helper.zsh" --development "${BUILD_DIR}/cc-pets-remote"
+fi
 # 磁盘签名可验证不等于能执行；被系统以 SIGKILL 拒绝时不能仍然报告构建成功。
 BUILT_VERSION="$("${BUILD_DIR}/cc-pets" --version)" || {
   print -u2 -- '[build] cc-pets could not execute --version after signing.'

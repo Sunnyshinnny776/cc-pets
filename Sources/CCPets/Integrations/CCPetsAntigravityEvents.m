@@ -4,6 +4,7 @@
 #import "CCPetsCLISupport.h"
 #import "CCPetsEvents.h"
 #import "CCPetsPaths.h"
+#import "CCPetsProcessIdentity.h"
 #import "CCPetsProfiles.h"
 #import "CCPetsTerminalFocus.h"
 #import <sys/stat.h>
@@ -45,7 +46,7 @@ NSString *CCPetsRegisterAntigravityTerminalClient(pid_t pid) {
 // App 与 CLI 共用 Gemini 根目录里的 Hooks，靠祖先进程区分来源。App 会话没有终端，
 // 回跳目标是 App 本身；标题用 Provider 名，避免和同一账号的 CLI 会话混在一起。
 static BOOL AppendAntigravityEvent(NSString *session, NSString *cwd, NSString *event, NSString *tool, BOOL failed,
-    NSString *state, BOOL app) {
+    NSString *state, BOOL app, NSNumber *clientPID) {
     NSString *identifier = CCBridgeSafeSessionId(session);
     if (!identifier) return NO;
     NSMutableDictionary *record = [@{
@@ -57,6 +58,10 @@ static BOOL AppendAntigravityEvent(NSString *session, NSString *cwd, NSString *e
         @"timestamp": @(NSDate.date.timeIntervalSince1970),
         @"session": identifier
     } mutableCopy];
+    if (!app && clientPID) {
+        record[@"clientPid"] = clientPID;
+        record[@"clientStartedAt"] = @(CCPetsProcessStartedAt(clientPID.intValue));
+    }
     NSString *directory = SanitizedWorkingDirectory(cwd);
     if (directory.length > 0) record[@"cwd"] = directory;
     if (app) {
@@ -80,7 +85,7 @@ static BOOL AppendAntigravityEvent(NSString *session, NSString *cwd, NSString *e
     return AppendAgentEventRecord(record);
 }
 
-static void AppendHookEvent(NSString *hookEvent, NSDictionary *payload, BOOL app) {
+static void AppendHookEvent(NSString *hookEvent, NSDictionary *payload, BOOL app, NSNumber *clientPID) {
     NSString *event = @{
         @"SessionStart": @"SessionStart", @"PreInvocation": @"UserPromptSubmit", @"PreToolUse": @"PreToolUse",
         @"PostToolUse": @"PostToolUse", @"Stop": @"Stop"
@@ -97,7 +102,7 @@ static void AppendHookEvent(NSString *hookEvent, NSDictionary *payload, BOOL app
     NSArray *workspaces = [payload[@"workspacePaths"] isKindOfClass:NSArray.class] ? payload[@"workspacePaths"] : nil;
     NSString *cwd = StringValue(payload[@"cwd"]) ?: StringValue(workspaces.firstObject);
     NSDictionary *tool = [payload[@"toolCall"] isKindOfClass:NSDictionary.class] ? payload[@"toolCall"] : nil;
-    AppendAntigravityEvent(StringValue(payload[@"conversationId"]), cwd, event, StringValue(tool[@"name"]), failed, nil, app);
+    AppendAntigravityEvent(StringValue(payload[@"conversationId"]), cwd, event, StringValue(tool[@"name"]), failed, nil, app, clientPID);
 }
 
 static NSDictionary *ReadPayload(void) {
@@ -118,7 +123,7 @@ int CCPetsRecordAntigravityHook(NSString *hookEvent) {
             BOOL cli = [ancestor[@"provider"] isEqual:CCBridgeAntigravityProvider];
             BOOL app = [ancestor[@"provider"] isEqual:CCBridgeAntigravityAppProvider];
             if (payload && (cli || app)) {
-                AppendHookEvent(hookEvent, payload, app);
+                AppendHookEvent(hookEvent, payload, app, ancestor[@"pid"]);
                 response = CCBridgeHandleAntigravityHook(hookEvent, payload) ?: response;
             }
         } @catch (NSException *exception) {
@@ -165,7 +170,7 @@ int CCPetsRecordAntigravityStatusLine(void) {
             if (pending != wasPending) {
                 NSString *event = pending ? @"PermissionRequest" : @"ApprovalResolved";
                 NSString *eventState = pending ? @"approval" : ([state isEqual:@"idle"] ? @"idle" : @"thinking");
-                if (AppendAntigravityEvent(session, StringValue(payload[@"cwd"]), event, nil, NO, eventState, NO)) {
+                if (AppendAntigravityEvent(session, StringValue(payload[@"cwd"]), event, nil, NO, eventState, NO, owner)) {
                     if (pending) approvals[session] = owner;
                     else [approvals removeObjectForKey:session];
                 }

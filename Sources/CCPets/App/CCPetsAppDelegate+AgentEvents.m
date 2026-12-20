@@ -1,6 +1,7 @@
 // agent 事件流读取与客户端存活检测。
 #import "CCPetsAppDelegate+Private.h"
 #import "CCPetsBridgeStore.h"
+#import "CCPetsProcessIdentity.h"
 
 // 客户端是否真的还在跑。只问 kill(pid, 0) 不够：关掉终端窗口只是销毁 pty，claude /
 // codex（Node 进程）不一定跟着 SIGHUP 退出，会变成脱离控制终端的孤儿继续活着。那样
@@ -93,6 +94,30 @@ static BOOL ClientProcessAlive(pid_t pid, NSString *recordedTTY) {
         if (replay && !ended && !liveAntigravity && !(desktop && persistent.boolValue && CodexDesktopFocusTargetIsLive(record[@"terminal"],
             [record[@"timestamp"] doubleValue]))) continue;
         NSString *sessionKey = [self agentSessionKeyForRecord:record];
+        // 同一会话恢复到另一终端后，列表、气泡、审批三个入口必须同时换主。
+        // 同一 TTY 的启动占位记录仍由 trackAgentSessionRecord 原地替换。
+        BOOL stale = NO;
+        NSMutableArray *superseded = [NSMutableArray array];
+        if (SanitizedShortString(record[@"session"], 128).length && sessionKey) {
+            for (NSString *key in self.agentSessionRecords) {
+                NSDictionary *old = self.agentSessionRecords[key];
+                if (![old[@"session"] isEqual:record[@"session"]] ||
+                    ![old[@"provider"] isEqual:record[@"provider"]] ||
+                    ![(old[@"profileId"] ?: @"") isEqual:(record[@"profileId"] ?: @"")]) continue;
+                double owner = [old[@"clientStartedAt"] doubleValue];
+                double incoming = [record[@"clientStartedAt"] doubleValue];
+                BOOL claim = [record[@"event"] isEqual:@"UserPromptSubmit"] || [record[@"event"] isEqual:@"SessionStart"];
+                if ([record[@"provider"] isEqual:CCBridgeAntigravityProvider] && [record[@"event"] isEqual:@"UserPromptSubmit"] && incoming < owner) claim = NO;
+                if (incoming > 0 && owner > 0 && ![old[@"clientPid"] isEqual:record[@"clientPid"]] &&
+                    !claim && CCPetsProcessStartedAt([old[@"clientPid"] intValue]) == owner) {
+                    stale = YES;
+                    break;
+                }
+                if (![sessionKey isEqual:key] && record[@"terminal"]) [superseded addObject:key];
+            }
+        }
+        if (stale) continue;
+        [self.agentSessionRecords removeObjectsForKeys:superseded];
         NSDictionary *previous = sessionKey ? self.agentSessionRecords[sessionKey] : nil;
         // 在记录、审批、动画等所有消费者之前挡住完成后的尾随事件。
         if (!ended && previous && [[self statusIdentityForRecord:previous] isEqual:[self statusIdentityForRecord:record]] &&

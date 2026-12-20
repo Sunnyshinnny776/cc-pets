@@ -680,6 +680,7 @@
     if ([lower containsString:@"ghostty"]) return @"Ghostty";
     if ([lower containsString:@"warp"]) return @"Warp";
     if ([lower containsString:@"wezterm"]) return @"WezTerm";
+    if ([lower isEqualToString:@"rex"]) return @"Rex";
     if (program.length > 0) return program;
     NSString *bundleID = SanitizedShortString(target[@"bundleID"], 128);
     return bundleID.length > 0 ? bundleID : @"Terminal";
@@ -687,8 +688,7 @@
 - (void)focusAgentSessionRecord:(NSMenuItem *)sender {
     NSDictionary *record = [sender.representedObject isKindOfClass:NSDictionary.class]
         ? sender.representedObject : nil;
-    NSDictionary *target = [record[@"terminal"] isKindOfClass:NSDictionary.class]
-        ? record[@"terminal"] : nil;
+    NSDictionary *target = [self focusTargetForRecord:record];
     if (target.count > 0) ActivateTerminalFocusTarget(target);
 }
 - (void)showAgentSessionsMenu:(NSButton *)sender {
@@ -757,8 +757,12 @@
 }
 - (BOOL)focusLatestAgentTerminal {
     // 只有 Hook 状态气泡上的透明按钮会调用这里；桌宠本体继续负责原有互动。
-    if (!self.hasAgentStatus || self.lastTerminalFocusTarget.count == 0) return NO;
-    return ActivateTerminalFocusTarget(self.lastTerminalFocusTarget);
+    if (!self.hasAgentStatus) return NO;
+    NSDictionary *target = [self focusTargetForRecord:self.lastStatusRecord];
+    if (!target.count && !self.lastTerminalFocusTarget[@"clientPid"] && !self.lastTerminalFocusTarget[@"bridgeTitleToken"]) {
+        target = self.lastTerminalFocusTarget;
+    }
+    return target.count && ActivateTerminalFocusTarget(target);
 }
 - (void)focusLatestAgentTerminal:(id)sender {
     [self focusLatestAgentTerminal];

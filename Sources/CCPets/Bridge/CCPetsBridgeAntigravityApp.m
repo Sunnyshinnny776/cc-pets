@@ -1,5 +1,6 @@
 #import "CCPetsBridgeAntigravityApp.h"
-
+#import "CCPetsL10n.h"
+#import "CCPetsBridgeCore.h"
 #import "CCPetsBridge.h"
 #import "CCPetsBridgeStore.h"
 #import "CCPetsCLISupport.h"
@@ -7,7 +8,16 @@
 #import <stdio.h>
 #import <unistd.h>
 
-NSString *const CCBridgeAntigravityAppWakePrompt = @"[cc-bridge inbox] A teammate message is waiting in the local CC Bridge inbox. Read the message context supplied by the hook and handle it within this session’s permissions. If there is no supplied message, stop without taking any action.";
+#define LF(localized, values) CCPetsInterpolate(localized, values)
+
+// 升级前的 Sidecar 发的是这句固定英文，升级过程中仍可能出现，照样认作唤醒。
+static NSString *const LegacyWakePrompt = @"[cc-bridge inbox] A teammate message is waiting in the local CC Bridge inbox. Read the message context supplied by the hook and handle it within this session’s permissions. If there is no supplied message, stop without taking any action.";
+
+// 只认 Bridge 自己的唤醒语。前缀不分语言：Sidecar 与 hook 可能在不同语言环境下运行。
+BOOL CCBridgeIsAntigravityAppWakePrompt(id input) {
+    if (![input isKindOfClass:NSString.class]) return NO;
+    return [input hasPrefix:CCBridgeNoticePrefix()] || [input hasPrefix:@"cc-bridge · "] || [input isEqual:LegacyWakePrompt];
+}
 
 static volatile sig_atomic_t SidecarStopping;
 
@@ -26,8 +36,7 @@ static BOOL IsHostedConversation(NSDictionary *session, NSNumber *hostPID) {
         [CCBridgeSessionHostPID(session) isEqual:hostPID] && ![session[@"status"] isEqual:@"gone"];
 }
 
-// The oldest pending ID remains unchanged as later messages arrive. After Antigravity
-// accepts a nudge, leave that batch to its hook and allow a new nudge only after it advances.
+// Reserve the head under the inbox lock; later arrivals cannot change which body a wake selects.
 static void WakeIdleConversations(NSString *agentAPI, NSNumber *hostPID,
     NSMutableDictionary<NSString *, NSDictionary *> *attempts) {
     NSMutableSet<NSString *> *active = [NSMutableSet set];
@@ -37,35 +46,29 @@ static void WakeIdleConversations(NSString *agentAPI, NSNumber *hostPID,
         NSString *sessionID = CCBridgeSafeSessionId(session[@"session"]);
         if (!sessionID || ![[NSUUID alloc] initWithUUIDString:sessionID]) continue;
 
-        NSString *firstPending = CCBridgeOldestPendingMessageName(sessionID);
-        if (!firstPending) continue;
+        if (!CCBridgePendingCount(sessionID)) continue;
         [active addObject:sessionID];
         if (![session[@"status"] isEqual:@"idle"]) continue;
-
         NSDictionary *previous = attempts[sessionID];
-        BOOL sameBatch = [firstPending isEqual:previous[@"firstPending"]];
-        if (sameBatch && [previous[@"accepted"] boolValue]) continue;
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (sameBatch && now < [previous[@"retryAt"] doubleValue]) continue;
-
-        // A human prompt may have started after listing sessions. Recheck immediately
-        // before calling App's transport and leave inbox claims to PreInvocation.
+        if (now < [previous[@"retryAt"] doubleValue]) continue;
+        NSDictionary *head = CCBridgeReserveWakeHead(sessionID, 15, CCBridgeNoticeLine);
+        if (!head) continue;
+        NSString *mid = head[@"id"];
         NSDictionary *target = CCBridgeReadSession(sessionID);
         if (!IsHostedConversation(target, hostPID) || ![target[@"status"] isEqual:@"idle"] ||
-            !CCBridgeSessionLive(target) || ![firstPending isEqual:CCBridgeOldestPendingMessageName(sessionID)] ||
-            SidecarStopping || !WakeEnabled()) continue;
-
-        int status = CCPetsRun(agentAPI, @[@"send-message", sessionID, CCBridgeAntigravityAppWakePrompt],
-            nil, nil, 5, nil, nil);
-        if (status == 0) {
-            attempts[sessionID] = @{@"firstPending": firstPending, @"accepted": @YES};
+            SidecarStopping || !WakeEnabled()) {
+            CCBridgeUpdateReceipt(mid, @{@"noticeUntil": @0});
+            continue;
+        }
+        int status = CCPetsRun(agentAPI, @[@"send-message", sessionID, head[@"wakeLine"]], nil, nil, 5, nil, nil);
+        if (status == 0 || status == CCPetsRunTimedOut) {
+            CCBridgeUpdateReceipt(mid, @{@"noticeAccepted": @(status == 0), @"noticeUntil": @(CCPetsMilliseconds() + 60000)});
+            [attempts removeObjectForKey:sessionID];
         } else {
-            NSTimeInterval delay = sameBatch ? MIN(60, 2 * [previous[@"delay"] doubleValue]) : 2;
-            // A timeout may have happened after acceptance. Give the hook time to
-            // consume the batch before retrying an unconfirmed call.
-            if (status == CCPetsRunTimedOut) delay = 60;
-            attempts[sessionID] = @{@"firstPending": firstPending, @"delay": @(delay),
-                @"retryAt": @(NSProcessInfo.processInfo.systemUptime + delay)};
+            CCBridgeUpdateReceipt(mid, @{@"noticeUntil": @0});
+            double delay = [previous[@"id"] isEqual:mid] ? MIN(60, 2 * [previous[@"delay"] doubleValue]) : 2;
+            attempts[sessionID] = @{@"id": mid, @"delay": @(delay), @"retryAt": @(now + delay)};
         }
     }
     for (NSString *sessionID in attempts.allKeys) {

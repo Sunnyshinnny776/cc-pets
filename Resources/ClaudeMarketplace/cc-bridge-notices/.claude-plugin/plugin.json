@@ -1,0 +1,5 @@
+{
+  "name": "cc-bridge-notices",
+  "version": "1.0.0",
+  "description": "Show incoming CC Bridge messages in the Claude Code terminal."
+}
