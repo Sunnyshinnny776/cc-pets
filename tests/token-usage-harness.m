@@ -908,11 +908,11 @@ int main(void) {
         }
         puts("Codex 汇总口径与订阅窗口解耦测试通过");
 
-        // 一台机器上可以有多个 Claude 配置目录（~/.claude 与 ~/.claude-nw），各自是不同
+        // 一台机器上可以有多个 Claude 配置目录（~/.claude 与 ~/.claude-example），各自是不同
         // 账号、不同额度。桌宠是被某个客户端 open 起来的常驻进程，会把当时的
         // CLAUDE_CONFIG_DIR 一直带着——用它选目录，桌宠就会永久只统计"第一个拉起它的
         // 账号"，主账号一条都进不来（实测差 26 倍）。所以桌宠端必须无视这个变量。
-        NSString *foreign = [root stringByAppendingPathComponent:@"claude-nw"];
+        NSString *foreign = [root stringByAppendingPathComponent:@"claude-example"];
         [NSFileManager.defaultManager createDirectoryAtPath:
             [foreign stringByAppendingPathComponent:@"projects/-Users-x"]
             withIntermediateDirectories:YES attributes:nil error:nil];
