@@ -114,18 +114,8 @@ static NSDictionary<NSString *, NSDictionary *> *CodexModelDays(NSTimeInterval s
 }
 
 // Claude：先按请求去重（跨文件、同请求多行取逐字段最大值），再按"日 × 模型"落桶，日是 DayLabel。
-static NSDictionary<NSString *, NSDictionary *> *ClaudeModelDays(NSTimeInterval start,
-    NSTimeInterval end, NSMutableDictionary *cache, NSURL *projectsURL, BOOL *incomplete) {
-    NSArray<NSURL *> *urls = RecentClaudeTranscriptURLs(projectsURL, start);
-    NSMutableArray<NSData *> *recordSets = [NSMutableArray arrayWithCapacity:urls.count];
-    NSMutableSet<NSString *> *livePaths = [NSMutableSet setWithCapacity:urls.count];
-    for (NSURL *url in urls) @autoreleasepool {
-        [livePaths addObject:url.path];
-        NSData *records = ClaudeRecordsForFile(url, cache, incomplete);
-        if (records.length > 0) [recordSets addObject:records];
-    }
-    PruneClaudeRecordCache(cache, livePaths);
-    NSArray<NSString *> *names = ClaudeModelNames(cache);
+static NSDictionary *ClaudeDaysFromRecords(NSArray<NSData *> *recordSets, NSArray<NSString *> *names,
+    NSTimeInterval start, NSTimeInterval end) {
     NSData *merged = ClaudeMergedRecords(recordSets, start, end);
     const ClaudeTokenRecord *records = merged.bytes;
     NSCalendar *calendar = NSCalendar.currentCalendar;
@@ -161,6 +151,35 @@ static NSDictionary<NSString *, NSDictionary *> *ClaudeModelDays(NSTimeInterval 
             record->output, 0, 1));
     }
     return result;
+}
+
+static NSDictionary<NSString *, NSDictionary *> *ClaudeModelDays(NSTimeInterval start,
+    NSTimeInterval end, NSMutableDictionary *cache, NSURL *projectsURL, BOOL *incomplete,
+    NSDictionary *storedDays, NSMutableDictionary *legacyDays) {
+    NSArray<NSURL *> *urls = RecentClaudeTranscriptURLs(projectsURL, start);
+    NSMutableArray<NSData *> *recordSets = [NSMutableArray arrayWithCapacity:urls.count];
+    NSMutableSet<NSString *> *livePaths = [NSMutableSet setWithCapacity:urls.count];
+    for (NSURL *url in urls) @autoreleasepool {
+        [livePaths addObject:url.path];
+        NSData *records = ClaudeRecordsForFile(url, cache, incomplete);
+        if (records.length > 0) [recordSets addObject:records];
+    }
+    PruneClaudeRecordCache(cache, livePaths);
+    NSArray<NSString *> *names = ClaudeModelNames(cache);
+    NSDictionary *fresh = ClaudeDaysFromRecords(recordSets, names, start, end);
+    if (*incomplete) return fresh;
+    // 归档默认保留较大值。仅让能完整复现旧统计的模型采用修正后的小值。
+    for (NSString *day in fresh) {
+        NSDictionary *stored = storedDays[day];
+        if (![stored isKindOfClass:NSDictionary.class]) continue;
+        for (NSString *model in fresh[day]) {
+            if (CCPetsTotalTokens(stored[model]) <= CCPetsTotalTokens(fresh[day][model])) continue;
+            NSArray *legacy = ClaudeLegacyRecordSets(recordSets);
+            if (legacy) [legacyDays addEntriesFromDictionary:ClaudeDaysFromRecords(legacy, names, start, end)];
+            return fresh;
+        }
+    }
+    return fresh;
 }
 
 static unsigned long long AntigravityCount(id value) {
@@ -578,7 +597,9 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
     NSDictionary<NSString *, NSDictionary *> *fresh;
     BOOL incomplete = NO;
     BOOL cacheChanged = NO;
-    if (isClaude) fresh = ClaudeModelDays(start, end, cache, sourceURL, &incomplete);
+    NSMutableDictionary *legacyDays = isClaude ? [NSMutableDictionary dictionary] : nil;
+    if (isClaude) fresh = ClaudeModelDays(start, end, cache, sourceURL, &incomplete,
+        archive[@"days"], legacyDays);
     else if (isCodex) fresh = CodexModelDays(start, end, cache, sourceURL);
     else fresh = AntigravityModelDays(start, end, cache, sourceURL, windowStarts, windowTokens,
         &incomplete, &cacheChanged);
@@ -602,7 +623,8 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
                 combined = [stored mutableCopy];
                 for (NSString *model in models) {
                     NSDictionary *existing = combined[model];
-                    if (!existing || CCPetsTotalTokens(models[model]) >= CCPetsTotalTokens(existing)) {
+                    if (!existing || CCPetsTotalTokens(models[model]) >= CCPetsTotalTokens(existing) ||
+                        [existing isEqual:legacyDays[key][model]]) {
                         combined[model] = models[model];
                     }
                 }

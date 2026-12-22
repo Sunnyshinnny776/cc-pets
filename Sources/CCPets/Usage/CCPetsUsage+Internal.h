@@ -19,6 +19,7 @@ static const NSTimeInterval TokenCacheSaveInterval = 60.0;
 typedef struct {
     double timestamp;
     uint64_t identity;
+    uint64_t legacyIdentity; // 仅供核对旧归档。无变化时为 0。
     unsigned long long input;
     unsigned long long output;
     unsigned long long cacheRead;
@@ -102,5 +103,6 @@ void PruneClaudeRecordCache(NSMutableDictionary *cache, NSSet<NSString *> *liveP
 NSArray<NSURL *> *RecentClaudeTranscriptURLs(NSURL *projectsURL,
     NSTimeInterval earliest);
 NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache, BOOL *incomplete);
+NSArray<NSData *> *ClaudeLegacyRecordSets(NSArray<NSData *> *recordSets);
 NSData *ClaudeMergedRecords(NSArray<NSData *> *recordSets, NSTimeInterval start,
     NSTimeInterval end);

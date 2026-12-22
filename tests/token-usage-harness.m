@@ -1284,6 +1284,49 @@ int main(void) {
             return EXIT_FAILURE;
         }
         puts("按模型归档改名不重复计数测试通过");
+
+        // 旧版逐行统计仅有 requestRef 的流式快照，日归档会保留这个偏大的值。
+        NSData *(^refLine)(NSString *, NSString *, NSString *, int) =
+            ^(NSString *uuid, NSString *request, NSString *ref, int output) {
+            NSMutableDictionary *line = [@{@"type": @"assistant", @"timestamp": Timestamp(noon),
+                @"uuid": uuid, @"requestRef": ref, @"message": @{@"id": @"shared", @"model": @"ref",
+                    @"usage": @{@"input_tokens": @10, @"output_tokens": @(output)}}} mutableCopy];
+            if (request) line[@"requestId"] = request;
+            return EventLine(line);
+        };
+        NSString *refPath = [modelProject stringByAppendingPathComponent:@"ref.jsonl"];
+        NSMutableData *refLog = [NSMutableData data];
+        [refLog appendData:refLine(@"u1", nil, @"ref1", 2)];
+        [refLog appendData:refLine(@"u2", nil, @"ref1", 5)];
+        [refLog appendData:refLine(@"u3", nil, @"ref2", 3)];
+        [refLog appendData:refLine(@"u4", @"req", @"ref3", 4)];
+        [refLog appendData:refLine(@"u5", @"req", @"ref4", 6)];
+        [refLog writeToFile:refPath atomically:YES];
+        [refLine(@"u2", nil, @"ref1", 5) writeToFile:
+            [modelProject stringByAppendingPathComponent:@"ref-fork.jsonl"] atomically:YES];
+        NSString *refArchivePath = TokenSummaryCachePath(@"claude-model-days",
+            [modelClaudeHome stringByAppendingPathComponent:@"projects"]);
+        NSMutableDictionary *refArchive = LoadTokenSummaryCache(refArchivePath);
+        NSString *dayKey = [refArchive[@"days"] allKeys].firstObject;
+        NSMutableDictionary *stored = [refArchive[@"days"][dayKey] mutableCopy];
+        stored[@"ref"] = @{@"input": @40, @"output": @16, @"cacheRead": @0, @"cacheWrite": @0,
+            @"reasoning": @0, @"background": @0, @"requests": @4};
+        stored[@"archived-only"] = @{@"input": @99, @"requests": @1};
+        refArchive[@"days"] = @{dayKey: stored};
+        SaveTokenSummaryCache(refArchive, refArchivePath);
+        staleClaude = LoadTokenSummaryCache(claudeCachePath);
+        staleClaude[refPath] = @{@"offset": @(refLog.length), @"v": @2, @"records": [NSData data]};
+        SaveTokenSummaryCache(staleClaude, claudeCachePath);
+        for (int pass = 0; pass < 2; pass++) {
+            NSDictionary *models = modelUsage(@"claude")[@"models"];
+            assert(countsMatch(models[@"ref"], 30, 0, 0, 14, 3));
+            assert(countsMatch(models[@"archived-only"], 99, 0, 0, 0, 1));
+        }
+        assert(countsMatch(LoadTokenSummaryCache(refArchivePath)[@"days"][dayKey][@"ref"],
+            30, 0, 0, 14, 3));
+        NSDictionary *refWeek = LatestClaudeUsage()[@"tokenUsage"][@"week"];
+        assert([refWeek[@"total_tokens"] unsignedLongLongValue] == 13 + 100 + 34 + 14 + 44);
+        puts("Claude Code requestRef 去重、requestId 优先、旧缓存及日归档修正测试通过");
     }
     return EXIT_SUCCESS;
 }
