@@ -77,19 +77,26 @@ static NSString *DayLabel(NSTimeInterval dayStart) {
 }
 
 // 日 -> 模型 -> 用量（统一口径），日是 DayLabel。Codex 直接取会话摘要里按模型分好的日桶；
-// 摘要里的键是解析时那个时区的零点，在这里统一换成日期。
+// 摘要以解析时的零点为键。两地相差超过 12 小时时，加半天仍可能跨日，
+// 所以首次聚合就记住每个零点对应的日期，切换时区后不再重新解释同一批记录。
 static NSDictionary<NSString *, NSDictionary *> *CodexModelDays(NSTimeInterval start,
-    NSTimeInterval end, NSMutableDictionary *cache, NSURL *sessionsURL) {
+    NSTimeInterval end, NSMutableDictionary *cache, NSURL *sessionsURL, BOOL *incomplete) {
+    NSDictionary *labels = [cache[@"~dayLabels"] isKindOfClass:NSDictionary.class] ? cache[@"~dayLabels"] : nil;
+    NSMutableDictionary *liveLabels = [NSMutableDictionary dictionary];
     NSArray<NSURL *> *urls = RecentCodexSessionURLs(sessionsURL, start);
     NSString *startLabel = DayLabel(start);
     NSString *endLabel = DayLabel(end);
     NSMutableDictionary<NSString *, NSMutableDictionary *> *result = [NSMutableDictionary dictionary];
     for (NSURL *url in urls) {
-        NSDictionary *summary = TokenSessionSummaryTracking(url, cache, YES);
+        BOOL failed = YES;
+        NSDictionary *summary = ReadCodexSessionSummary(url, cache, YES, &failed);
+        if (failed) *incomplete = YES;
         NSDictionary *modelDays = [summary[@"modelDays"] isKindOfClass:NSDictionary.class]
             ? summary[@"modelDays"] : nil;
         for (NSString *dayKey in modelDays) {
-            NSString *label = DayLabel(dayKey.doubleValue);
+            NSString *label = [labels[dayKey] isKindOfClass:NSString.class] ? labels[dayKey] : nil;
+            if (!label) label = DayLabel(dayKey.doubleValue);
+            liveLabels[dayKey] = label;
             // yyyy-MM-dd 按字典序就是按时间序。
             if ([label compare:startLabel] == NSOrderedAscending ||
                 [label compare:endLabel] != NSOrderedAscending) continue;
@@ -110,6 +117,7 @@ static NSDictionary<NSString *, NSDictionary *> *CodexModelDays(NSTimeInterval s
     }
     // 窗口之外的会话缓存没人再读，顺手清掉。
     PruneTokenCache(cache, urls);
+    cache[@"~dayLabels"] = liveLabels;
     return result;
 }
 
@@ -491,6 +499,42 @@ static unsigned long long ModelDayTokens(NSDictionary *models) {
     return total;
 }
 
+// 旧版跨时区可能把同一个日桶归档到相邻两天。只核对升级前的归档，且要求
+// 一天有完整日志、另一天没有日志，两天的所有模型、分项和请求数都与重算值一致。
+// 保留原归档，只标记展示时需跳过的日期。迟到的日志能让这一天重新参与统计。
+static NSSet *CodexShiftedDays(NSMutableDictionary *archive, NSDictionary *fresh,
+    NSArray<NSNumber *> *dayStarts, BOOL incomplete, BOOL *changed) {
+    NSDictionary *stored = archive[@"days"];
+    NSArray *saved = [archive[@"codexShiftedDays"] isKindOfClass:NSArray.class]
+        ? archive[@"codexShiftedDays"] : nil;
+    NSMutableSet *shifted = [NSMutableSet setWithArray:saved ?: @[]];
+    if (incomplete) return shifted;
+    if (!saved) {
+        NSString *previous = nil;
+        for (NSNumber *start in dayStarts) {
+            NSString *day = DayLabel(start.doubleValue);
+            if (previous && [stored[day] isEqual:stored[previous]] &&
+                (!!fresh[day] != !!fresh[previous])) {
+                NSDictionary *live = fresh[day] ?: fresh[previous];
+                if ([live isEqual:stored[day]] && ModelDayTokens(live) > 0) {
+                    unsigned long long requests = 0;
+                    for (NSDictionary *counts in live.allValues)
+                        requests += [counts[@"requests"] unsignedLongLongValue];
+                    if (requests > 1) [shifted addObject:fresh[day] ? previous : day];
+                }
+            }
+            previous = day;
+        }
+    }
+    [shifted minusSet:[NSSet setWithArray:fresh.allKeys]];
+    [shifted intersectSet:[NSSet setWithArray:stored.allKeys]];
+    if (!saved || shifted.count != saved.count) {
+        archive[@"codexShiftedDays"] = shifted.allObjects;
+        *changed = YES;
+    }
+    return shifted;
+}
+
 static NSString *const ModelArchiveSchemaKey = @"schema";
 // 2 起归档的键是 DayLabel（日期），1 是日零点的时间戳字符串。
 // 3 起 Codex 的 input 不再包含 cacheWrite，四栏之和不再重复计算缓存写入。
@@ -600,7 +644,7 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
     NSMutableDictionary *legacyDays = isClaude ? [NSMutableDictionary dictionary] : nil;
     if (isClaude) fresh = ClaudeModelDays(start, end, cache, sourceURL, &incomplete,
         archive[@"days"], legacyDays);
-    else if (isCodex) fresh = CodexModelDays(start, end, cache, sourceURL);
+    else if (isCodex) fresh = CodexModelDays(start, end, cache, sourceURL, &incomplete);
     else fresh = AntigravityModelDays(start, end, cache, sourceURL, windowStarts, windowTokens,
         &incomplete, &cacheChanged);
     NSDictionary *backgroundDays = isCodex ? CodexBackgroundModelDays(canonicalHome, start, end) : @{};
@@ -610,10 +654,12 @@ static NSDictionary *ModelUsageAtHome(NSString *provider, NSString *home,
         startOfDayForDate:NSDate.date].timeIntervalSince1970;
     NSMutableArray<NSDictionary *> *daily = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSMutableDictionary *> *totals = [NSMutableDictionary dictionary];
-    for (NSNumber *dayStart in ModelUsageDayStarts(start, end)) {
+    NSArray *dayStarts = ModelUsageDayStarts(start, end);
+    NSSet *shifted = isCodex ? CodexShiftedDays(archive, fresh, dayStarts, incomplete, &archiveChanged) : nil;
+    for (NSNumber *dayStart in dayStarts) {
         NSString *key = DayLabel(dayStart.doubleValue);
         NSDictionary *models = fresh[key] ?: @{};
-        if (dayStart.doubleValue < todayStart) {
+        if (dayStart.doubleValue < todayStart && ![shifted containsObject:key]) {
             NSDictionary *stored = [archivedDays[key] isKindOfClass:NSDictionary.class]
                 ? archivedDays[key] : @{};
             NSMutableDictionary *combined = nil;

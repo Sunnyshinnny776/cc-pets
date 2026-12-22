@@ -69,6 +69,8 @@ NSData *UsageSessionAnchor(int fd, off_t size);
 NSData *UsageRecordDigest(NSData *records);
 BOOL IsPseudoModelName(NSString *model);
 NSDictionary *CodexBackgroundModelDays(NSString *home, NSTimeInterval start, NSTimeInterval end);
+NSDictionary *ReadCodexSessionSummary(NSURL *url, NSMutableDictionary *cache,
+    BOOL trackModels, BOOL *failed);
 NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache,
     BOOL trackModels);
 BOOL TokenWindowOrFallback(NSDictionary *quota, double fallbackMinutes,

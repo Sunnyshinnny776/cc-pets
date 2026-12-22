@@ -1124,6 +1124,53 @@ int main(void) {
         }
         puts("Codex 按模型归属、切模型与续读保持模型上下文测试通过");
 
+        // 相差 16 小时会让旧实现中“零点 + 12 小时”跨日。独立账号复现旧归档，
+        // 再补齐前一天的真实会话，两个自然日即使数字相同也必须分别统计。
+        NSString *zoneHome = [modelRoot stringByAppendingPathComponent:@"zone-example"];
+        NSString *zoneSessions = [zoneHome stringByAppendingPathComponent:@"sessions"];
+        NSString *zoneDir = [zoneSessions stringByAppendingPathComponent:
+            [dayFormatter stringFromDate:yesterdayNoon]];
+        [NSFileManager.defaultManager createDirectoryAtPath:zoneDir
+            withIntermediateDirectories:YES attributes:nil error:nil];
+        void (^writeZoneLog)(NSDate *) = ^(NSDate *date) {
+            NSTimeInterval t = date.timeIntervalSince1970;
+            NSMutableData *log = [NSMutableData data];
+            [log appendData:turnContext(t, @"gpt-zone")];
+            [log appendData:TokenEvent(t + 1, 100, 40, 10, NO, 0, 0, 1)];
+            [log appendData:TokenEvent(t + 2, 300, 100, 30, NO, 0, 0, 1)];
+            NSString *file = [NSString stringWithFormat:@"rollout-%.0f.jsonl", t];
+            assert([log writeToFile:[zoneDir stringByAppendingPathComponent:file] atomically:YES]);
+        };
+        writeZoneLog(yesterdayNoon);
+        NSDictionary *(^zoneUsage)(void) = ^{
+            NSCalendar *local = NSCalendar.currentCalendar;
+            NSDate *end = [local dateByAddingUnit:NSCalendarUnitDay value:2
+                toDate:[local startOfDayForDate:NSDate.date] options:0];
+            NSDate *start = [local dateByAddingUnit:NSCalendarUnitDay value:-7 toDate:end options:0];
+            return CCPetsModelUsageAtHome(@"codex", zoneHome, start.timeIntervalSince1970,
+                end.timeIntervalSince1970)[@"models"];
+        };
+        assert(countsMatch(zoneUsage()[@"gpt-zone"], 200, 100, 0, 30, 2));
+        NSString *zoneArchive = TokenSummaryCachePath(@"codex-model-days", zoneSessions);
+        NSDictionary *dayModels = [LoadTokenSummaryCache(zoneArchive)[@"days"] allValues].firstObject;
+        NSDateFormatter *label = [NSDateFormatter new];
+        label.dateFormat = @"yyyy-MM-dd";
+        NSDate *priorNoon = [calendar dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:yesterdayNoon options:0];
+        SaveTokenSummaryCache(@{@"schema": @{@"version": @3}, @"days": @{
+            [label stringFromDate:priorNoon]: dayModels, [label stringFromDate:yesterdayNoon]: dayModels}},
+            zoneArchive);
+        assert(countsMatch(zoneUsage()[@"gpt-zone"], 200, 100, 0, 30, 2));
+        NSTimeZone *zone = NSTimeZone.defaultTimeZone;
+        NSInteger offset = [zone secondsFromGMTForDate:yesterdayNoon];
+        NSTimeZone.defaultTimeZone = [NSTimeZone timeZoneForSecondsFromGMT:
+            offset + (offset >= 0 ? -16 : 16) * 3600];
+        assert(countsMatch(zoneUsage()[@"gpt-zone"], 200, 100, 0, 30, 2));
+        NSTimeZone.defaultTimeZone = zone;
+        assert(countsMatch(zoneUsage()[@"gpt-zone"], 200, 100, 0, 30, 2));
+        writeZoneLog(priorNoon);
+        assert(countsMatch(zoneUsage()[@"gpt-zone"], 400, 200, 0, 60, 4));
+        puts("Codex 跨时区日期稳定、旧归档去重与相邻两天同量测试通过");
+
         // 源头被清理后，已经过去的日子靠归档保留。
         [NSFileManager.defaultManager removeItemAtPath:modelSession error:nil];
         codexModels = modelUsage(@"codex")[@"models"];
