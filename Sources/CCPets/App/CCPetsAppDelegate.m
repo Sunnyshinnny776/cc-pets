@@ -276,9 +276,7 @@
     PetPhrasesSetCurrentPetID(selected);
     __weak typeof(self) weakSelf = self;
     self.petView.pocketHoverChanged = ^(BOOL hovering) {
-        weakSelf.pocketHovering = hovering;
-        if (hovering) [weakSelf showQuotaDashboard];
-        else [weakSelf scheduleQuotaDashboardHide];
+        [weakSelf updatePocketHover:hovering];
     };
     self.petView.petOptionsRequested = ^NSArray<NSDictionary *> *{
         return [weakSelf petOptions] ?: @[];

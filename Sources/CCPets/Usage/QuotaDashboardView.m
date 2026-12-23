@@ -117,7 +117,10 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
 
 
 @implementation QuotaDashboardView {
-    id _dashboardImage;
+    CGContextRef _dashboardContext;
+}
+- (void)dealloc {
+    if (_dashboardContext) CGContextRelease(_dashboardContext);
 }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -213,9 +216,12 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
 }
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden && _dashboardImage) {
+    if (hidden && _dashboardContext) {
         self.layer.contents = nil;
-        _dashboardImage = nil;
+        CGContextRelease(_dashboardContext);
+        _dashboardContext = NULL;
+        self.displayedMetrics = nil;
+        self.metricIcons = nil;
     }
 }
 - (void)viewDidChangeBackingProperties {
@@ -227,38 +233,41 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
     CGFloat scale = self.window.backingScaleFactor ?: 1;
     size_t width = (size_t)ceil(NSWidth(self.bounds) * scale);
     size_t height = (size_t)ceil(NSHeight(self.bounds) * scale);
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
-        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-    CGColorSpaceRelease(space);
-    if (!ctx) return;
-    CGImageRef previous = (__bridge CGImageRef)_dashboardImage;
-    if (previous && CGImageGetWidth(previous) == width && CGImageGetHeight(previous) == height &&
-        !NSEqualRects(damage, self.bounds)) {
-        CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), previous);
-    } else {
+    // 只在面板可见时保留画布。图层拿到不可变快照，局部刷新无需把上一帧画回新位图。
+    if (!_dashboardContext || CGBitmapContextGetWidth(_dashboardContext) != width ||
+        CGBitmapContextGetHeight(_dashboardContext) != height) {
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef next = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
+            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(space);
+        if (!next) return;
+        if (_dashboardContext) CGContextRelease(_dashboardContext);
+        _dashboardContext = next;
         damage = self.bounds;
     }
+    CGContextRef ctx = _dashboardContext;
+    CGContextSaveGState(ctx);
+    BOOL full = NSEqualRects(damage, self.bounds);
+    if (full) CGContextClearRect(ctx, CGRectMake(0, 0, width, height));
     CGContextScaleCTM(ctx, scale, scale);
     CGContextClipToRect(ctx, damage);
-    CGContextClearRect(ctx, damage);
+    if (!full) CGContextClearRect(ctx, damage);
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
     [self drawDashboardInRect:damage];
     [NSGraphicsContext restoreGraphicsState];
+    CGContextRestoreGState(ctx);
     id image = CFBridgingRelease(CGBitmapContextCreateImage(ctx));
-    CGContextRelease(ctx);
     if (!image) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.contentsScale = scale;
     self.layer.contents = image;
-    _dashboardImage = image;
     [CATransaction commit];
 }
 - (void)refreshDashboardArea:(NSRect)area {
     if (self.hidden) return;
-    if (_dashboardImage && !self.needsDisplay) [self renderDashboardLayer:area];
+    if (_dashboardContext && !self.needsDisplay) [self renderDashboardLayer:area];
     else [self setNeedsDisplayInRect:area];
 }
 
@@ -287,6 +296,8 @@ NSImage *OfficialAppIcon(NSString *bundleIdentifier, NSString *resourceName) {
         NSHeight(self.bounds) - 52 * QuotaScale, 218 * QuotaScale, 34 * QuotaScale))];
 }
 - (void)invalidateMetricsRow {
+    // 只比较屏幕上会变化的内容，保留温度跨过 80/90 度时同数字不同颜色的更新。
+    if (self.hidden || [self.displayedMetrics isEqual:[self systemMetrics]]) return;
     CGFloat y = NSHeight(self.bounds) - 99 * QuotaScale;
     [self refreshDashboardArea:NSIntegralRect(NSMakeRect(0, y, NSWidth(self.bounds), 28 * QuotaScale))];
 }

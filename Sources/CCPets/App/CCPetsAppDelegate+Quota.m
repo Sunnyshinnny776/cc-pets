@@ -15,10 +15,18 @@
     self.usageTimer.tolerance = interval * 0.2;
 }
 - (BOOL)shouldRefreshUsageForDashboard {
-    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) {
-        return NO;
+    return NSDate.date.timeIntervalSince1970 - self.lastUsageRefreshAt >= UsageRefreshCoalesceWindow &&
+        !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+}
+- (void)updatePocketHover:(BOOL)hovering {
+    // 热区内连续移动时保留原有的用量刷新间隔，避免反复定位、置顶和调度定时器。
+    if (hovering && self.pocketHovering && !self.quotaView.hidden && self.quotaPanel.isVisible) {
+        if ([self shouldRefreshUsageForDashboard]) [self refreshUsage:nil];
+        return;
     }
-    return NSDate.date.timeIntervalSince1970 - self.lastUsageRefreshAt >= UsageRefreshCoalesceWindow;
+    self.pocketHovering = hovering;
+    if (hovering) [self showQuotaDashboard];
+    else if (!self.quotaView.hidden) [self scheduleQuotaDashboardHide];
 }
 - (void)showQuotaDashboard {
     if (![self petVisible]) return;

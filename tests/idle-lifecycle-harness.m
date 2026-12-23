@@ -34,11 +34,24 @@ static BOOL WaitUntil(BOOL (^ready)(void)) {
 @end
 
 @interface TestDashboardHost : AppDelegate
+@property NSUInteger positions;
 @end
 @implementation TestDashboardHost
 - (BOOL)petVisible { return YES; }
 - (BOOL)shouldRefreshUsageForDashboard { return NO; }
-- (void)positionQuotaDashboard {}
+- (void)positionQuotaDashboard { self.positions++; }
+@end
+
+// Exercise the visible-panel path without opening a real window.
+@interface TestQuotaPanel : NSObject
+@property(getter=isVisible) BOOL visible;
+@end
+@implementation TestQuotaPanel
+- (void)orderFrontRegardless { self.visible = YES; }
+- (void)orderOut:(id)sender { self.visible = NO; }
+- (NSRect)frame { return NSZeroRect; }
+- (void)setFrame:(NSRect)frame display:(BOOL)flag {}
+- (NSView *)contentView { return nil; }
 @end
 
 static void CheckClock(void) {
@@ -58,16 +71,35 @@ static void CheckClock(void) {
 
     TestDashboardHost *host = [TestDashboardHost new];
     host.quotaView = view;
+    host.quotaPanel = (id)[TestQuotaPanel new];
     [host hideQuotaDashboard];
     assert(view.hidden && !host.quotaClockTimer);
     NSUInteger count = view.layouts;
     for (int i = 0; i < 4; i++) [host resizeQuotaDashboard];
     assert(view.layouts == count);
-    [host showQuotaDashboard];
+    for (int i = 0; i < 100; i++) [host updatePocketHover:YES];
+    assert(host.positions == 1 && host.pocketHovering);
     assert(!view.hidden && view.layouts == count + 1 && host.quotaClockTimer.valid);
-    [host hideQuotaDashboard];
+    [host updatePocketHover:NO];
+    [host updatePocketHover:YES];
+    assert(host.positions == 2 && !view.hidden);
+    [host updatePocketHover:NO];
+    [host hideQuotaDashboardIfNeeded];
     assert(view.hidden && !host.quotaClockTimer && !host.systemMetricsTimer);
     [host.usageTimer invalidate];
+
+    view.hidden = NO;
+    view.systemTemperatureEnabled = YES;
+    view.systemTemperatureCelsius = @79.6;
+    view.displayedMetrics = [view systemMetrics];
+    view.invalidated = NSZeroRect;
+    view.systemTemperatureCelsius = @79.9;
+    [view invalidateMetricsRow];
+    assert(NSIsEmptyRect(view.invalidated));
+    // Both readings display 80°C, but only the latter uses the warning color.
+    view.systemTemperatureCelsius = @80.1;
+    [view invalidateMetricsRow];
+    assert(!NSIsEmptyRect(view.invalidated));
 }
 
 static void CheckBridge(AppDelegate *app, NSString *root) {

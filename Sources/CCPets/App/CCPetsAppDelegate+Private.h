@@ -343,6 +343,7 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 
 // 额度面板、用量刷新与系统指标
 @interface AppDelegate (Quota)
+- (void)updatePocketHover:(BOOL)hovering;
 - (void)showQuotaDashboard;
 - (void)hideQuotaDashboard;
 - (void)positionQuotaDashboard;
