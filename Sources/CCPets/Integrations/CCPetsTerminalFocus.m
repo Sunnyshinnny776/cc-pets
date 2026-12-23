@@ -631,11 +631,68 @@ static NSString *RegisteredCodexLaunchForClient(const char *process, NSDictionar
     return nil;
 }
 
+// Codex 0.180 的 TUI 不再把首帧写入 logs_2.sqlite。每个 TUI 在启动时打开自己的
+// log/tui/<uuid>.1.log。只看写入进程及文件创建时间，不读对话内容，也不把轮转当作启动。
+static NSTimeInterval CodexTUILogCreatedAt(pid_t pid, NSString *directory) {
+    struct proc_fdinfo descriptors[256];
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, descriptors, sizeof(descriptors));
+    if (bytes <= 0) return 0;
+    for (size_t i = 0; i < (size_t)bytes / sizeof(*descriptors); i++) {
+        if (descriptors[i].proc_fdtype != PROX_FDTYPE_VNODE) continue;
+        struct vnode_fdinfowithpath info;
+        if (proc_pidfdinfo(pid, descriptors[i].proc_fd, PROC_PIDFDVNODEPATHINFO, &info, sizeof(info)) != sizeof(info) ||
+            !(info.pfi.fi_openflags & FWRITE)) continue;
+        const struct vinfo_stat *file = &info.pvip.vip_vi.vi_stat;
+        if (!S_ISREG(file->vst_mode)) continue;
+        NSString *path = [NSString stringWithUTF8String:info.pvip.vip_path];
+        NSString *name = path.lastPathComponent;
+        if (name.length != 42 || ![name hasSuffix:@".1.log"] ||
+            ![path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath isEqual:directory] ||
+            ![[NSUUID alloc] initWithUUIDString:[name substringToIndex:36]]) continue;
+        return file->vst_birthtime + file->vst_birthtimensec / 1e9;
+    }
+    return 0;
+}
+
+static NSTimeInterval CodexTUIReadyAt(NSDictionary *launch, NSString *directory) {
+    pid_t pid = [launch[@"pid"] intValue];
+    NSTimeInterval ready = CodexTUILogCreatedAt(pid, directory);
+    // 旧 npm 包由 Node 拉起原生 TUI。仅检查直接子进程，避免认领嵌套的 CLI。
+    char name[MAXCOMLEN + 1] = {0};
+    if (!ready && proc_name(pid, name, sizeof(name)) > 0 && !strcmp(name, "node")) {
+        pid_t children[32];
+        int count = proc_listchildpids(pid, children, sizeof(children));
+        for (int i = 0; i < count && i < 32; i++) {
+            NSTimeInterval childReady = CodexTUILogCreatedAt(children[i], directory);
+            if (!childReady || childReady < CCPetsProcessStartedAt(children[i])) continue;
+            if (ready) return 0;
+            ready = childReady;
+        }
+    }
+    return ready >= [launch[@"processStartedAt"] doubleValue] && ready >= [launch[@"launchedAt"] doubleValue] ? ready : 0;
+}
+
 static NSString *CodexLaunchNearLogEvent(NSDictionary<NSString *, NSDictionary *> *launches,
     NSArray<NSString *> *candidates, NSNumber *referenceAt, NSTimeInterval before, NSTimeInterval after, NSString *codexHome, BOOL configLoad, BOOL *ambiguous) {
     if (candidates.count == 0 || referenceAt.doubleValue <= 0) return nil;
+    NSMutableSet<NSString *> *matches = [NSMutableSet set];
+    NSTimeInterval earliestReadyAt = referenceAt.doubleValue - before;
+    NSTimeInterval latestReadyAt = referenceAt.doubleValue + after;
+    if (!configLoad) {
+        NSString *directory = [codexHome stringByAppendingPathComponent:@"log/tui"].stringByResolvingSymlinksInPath;
+        for (NSString *key in candidates) {
+            NSDictionary *launch = launches[key];
+            if ([launch[@"launchedAt"] doubleValue] > latestReadyAt) continue;
+            NSTimeInterval ready = CodexTUIReadyAt(launch, directory);
+            if (ready > 0 && ready >= earliestReadyAt && ready <= latestReadyAt) [matches addObject:key];
+        }
+    }
+    // 新旧客户端可以共存，合并两种来源后再判断是否唯一。
     sqlite3 *database = OpenCodexLogs(codexHome);
-    if (!database) return nil;
+    if (!database) {
+        if (ambiguous) *ambiguous = matches.count > 1;
+        return matches.count == 1 ? matches.anyObject : nil;
+    }
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 0.15;
     sqlite3_progress_handler(database, 1000, CodexLogQueryExpired, &deadline);
     sqlite3_stmt *statement = NULL;
@@ -645,10 +702,7 @@ static NSString *CodexLaunchNearLogEvent(NSDictionary<NSString *, NSDictionary *
         : "SELECT ts, ts_nanos, process_uuid FROM logs "
         "WHERE ts BETWEEN ? AND ? AND target = 'codex_tui::app::startup' "
         "AND feedback_log_body LIKE 'tui startup initial frame scheduled%' LIMIT 128";
-    NSMutableSet<NSString *> *matches = [NSMutableSet set];
     BOOL complete = NO;
-    NSTimeInterval earliestReadyAt = referenceAt.doubleValue - before;
-    NSTimeInterval latestReadyAt = referenceAt.doubleValue + after;
     if (sqlite3_prepare_v2(database, query, -1, &statement, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(statement, 1, (sqlite3_int64)floor(earliestReadyAt));
         sqlite3_bind_int64(statement, 2, (sqlite3_int64)ceil(latestReadyAt));
@@ -735,12 +789,33 @@ static NSNumber *CodexThreadClientConnectedAt(NSString *thread, NSTimeInterval e
 
 // 新版 TUI 在进入会话时更新时间戳。它也会在重新打开已有 thread 时更新，
 // 因而可以区分同一 thread 在两个仍存活的终端之间迁移，与 rollout 的创建目录无关。
-static NSNumber *CodexTUIReferenceTime(NSString *thread, NSString *home) {
+static NSDictionary *CodexTUIReferenceAttributes(NSString *thread, NSString *home) {
     if (![thread isEqual:thread.lastPathComponent] || [thread hasPrefix:@"."]) return nil;
     NSString *path = [[home stringByAppendingPathComponent:@"tui-thread-reference-capabilities"]
         stringByAppendingPathComponent:thread];
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
-    return attributes.fileModificationDate ? @(attributes.fileModificationDate.timeIntervalSince1970) : nil;
+    return [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+}
+
+// 共享后台重启时，原 TUI 会在几秒内重连并更新引用时间，但不会重写首帧。
+// 即使 SQLite 的请求已被轮换，也只恢复重启前唯一且与首次进入该会话时间相符的 TUI。
+static NSString *CodexReconnectedLaunch(NSDictionary *launches, NSString *home,
+    NSDictionary *attributes, NSTimeInterval reference) {
+    NSTimeInterval created = attributes.fileCreationDate.timeIntervalSince1970;
+    if (created <= 0 || reference - created <= CodexClientReadyWindow) return nil;
+    NSString *daemon = [home stringByAppendingPathComponent:@"app-server-daemon/daemon.pid"];
+    NSDate *started = [NSFileManager.defaultManager attributesOfItemAtPath:daemon error:nil].fileModificationDate;
+    double restart = started.timeIntervalSince1970;
+    if (created >= restart || reference < restart || reference - restart > 10) return nil;
+    NSString *only = nil;
+    for (NSString *key in launches) {
+        if ([launches[key][@"launchedAt"] doubleValue] > reference) continue;
+        if (only) return nil;
+        only = key;
+    }
+    if (!only) return nil;
+    NSString *directory = [home stringByAppendingPathComponent:@"log/tui"].stringByResolvingSymlinksInPath;
+    NSTimeInterval ready = CodexTUIReadyAt(launches[only], directory);
+    return ready > 0 && ready < restart && fabs(ready - created) <= CodexClientReadyWindow ? only : nil;
 }
 
 static BOOL ExplicitlyResumesThread(NSDictionary *launch, NSString *thread) {
@@ -759,7 +834,9 @@ static BOOL ExplicitlyResumesThread(NSDictionary *launch, NSString *thread) {
 }
 
 static NSString *ChooseCodexLaunch(NSDictionary *launches, NSString *thread, NSDictionary *payload,
-    NSString *home, NSString *cached, NSNumber *reference, BOOL *detached, NSTimeInterval *attachmentAt) {
+    NSString *home, NSString *cached, NSDictionary *attributes, BOOL *detached, NSTimeInterval *attachmentAt) {
+    NSDate *modified = attributes.fileModificationDate;
+    NSNumber *reference = modified ? @(modified.timeIntervalSince1970) : nil;
     NSArray *candidates = launches.allKeys;
     NSString *explicit = nil;
     double latestLaunch = 0, earliest = DBL_MAX;
@@ -781,6 +858,11 @@ static NSString *ChooseCodexLaunch(NSDictionary *launches, NSString *thread, NSD
         return nil;
     }
     if (explicit && latestLaunch > MAX(requestAt, reference.doubleValue)) return explicit;
+    if (reference && !otherClient && requestAt <= reference.doubleValue + CodexClientReadyWindow &&
+        (!connected || fabs(connected.doubleValue - reference.doubleValue) <= CodexClientReadyWindow)) {
+        NSString *reconnected = CodexReconnectedLaunch(launches, home, attributes, reference.doubleValue);
+        if (reconnected && (!cached || [cached isEqual:reconnected])) return reconnected;
+    }
     // A newer title reference supersedes both an old RPC and a cached command line.
     if (connected && (!reference || requestAt >= reference.doubleValue - 1)) {
         NSString *key = CodexLaunchNearLogEvent(launches, candidates, connected,
@@ -852,7 +934,9 @@ static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *p
             if (LaunchHasKnownHome(entry, home) && [entry[@"threads"] containsObject:thread]) cached = key;
         }
         if (!launches.count) return @{};
-        NSNumber *reference = CodexTUIReferenceTime(thread, home);
+        NSDictionary *attributes = CodexTUIReferenceAttributes(thread, home);
+        NSDate *modified = attributes.fileModificationDate;
+        NSNumber *reference = modified ? @(modified.timeIntervalSince1970) : nil;
         NSString *event = payload[@"hook_event_name"];
         BOOL interactive = !event || [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
         BOOL foreground = cached && [[registry[cached][@"threads"] lastObject] isEqual:thread];
@@ -862,7 +946,7 @@ static NSDictionary *CodexLaunchTerminalAtHome(NSString *thread, NSDictionary *p
 
         BOOL detached = NO;
         NSTimeInterval attachmentAt = 0;
-        NSString *key = ChooseCodexLaunch(launches, thread, payload, home, cached, reference, &detached, &attachmentAt);
+        NSString *key = ChooseCodexLaunch(launches, thread, payload, home, cached, attributes, &detached, &attachmentAt);
         if (!key && !detached) {
             // A reconnect can reuse the live TUI without producing a new startup log.
             // Keep the evidence for later retries; only expose its last foreground thread.
