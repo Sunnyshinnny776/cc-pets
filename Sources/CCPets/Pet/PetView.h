@@ -19,7 +19,7 @@
 @property NSUInteger sequenceIndex;
 @property BOOL oneShot;
 @property BOOL draggingPet;
-@property BOOL agentActive;
+@property(nonatomic) BOOL agentActive;
 @property NSPoint dragStartMouse;
 @property NSString *currentPetID;
 @property id globalMouseMonitor;

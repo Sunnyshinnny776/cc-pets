@@ -337,8 +337,10 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
         assert(!view.activeClip && !view.microActive && view.microCountdown > 0);
     }
     assert([view.gestureCache objectForKey:@"blush"]);
-    [view purgeFrameCaches];
+    [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+    assert(view.agentActive && view.rowIndex == 8);
     assert(![view.gestureCache objectForKey:@"blush"]);
+    [view resetAgentToIdle];
     for (NSString *name in @[@"sleep", @"wake"]) {
         if ([name isEqual:@"sleep"]) [view.gestureCache setObject:@[] forKey:@"old"];
         assert([view playClip:name]);

@@ -66,7 +66,6 @@ static double BreathRange(double low, double high) {
             owner:self userInfo:nil];
         [self addTrackingArea:tracking];
         [self rebuildCapabilities];
-        [self updateLookTracking];
     }
     return self;
 }
@@ -102,7 +101,7 @@ static double BreathRange(double low, double high) {
     [self updateBreathingAnimation];
 }
 // 定时器只看可见性。十六向跟随期间它也要转——注意力现在是有时限的，到点必须有人
-// 把它收回来，而 updateLookForScreenPoint: 只在鼠标移动时才被调用，鼠标一停就没人
+// 把它收回来，而 updateLookForMouseMove 只在鼠标移动时才被调用，鼠标一停就没人
 // 收尾了。跟随期间 nextFrame: 除了这个到期检查之外仍然什么都不做。
 - (void)updateFrameTimer {
     BOOL shouldRun = !self.animationSuspended;
@@ -139,6 +138,7 @@ static double BreathRange(double low, double high) {
 - (void)setAnimationSuspended:(BOOL)suspended {
     if (_animationSuspended == suspended) return;
     _animationSuspended = suspended;
+    [self updateLookTracking];
     [self updateFrameTimer];
     // 停表只管得住 NSTimer 驱动的逐帧动画。呼吸、弹簧这些走 CA，时钟在 render server
     // 那边，屏幕睡了照跑——必须把这一层的本地时间也冻住，否则 P0 省下来的电又漏回去。
@@ -171,16 +171,23 @@ static double BreathRange(double low, double high) {
         layer.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] - pausedAt;
     }
 }
+- (void)setAgentActive:(BOOL)active {
+    if (_agentActive == active) return;
+    _agentActive = active;
+    // 工作期间不会抽取待机动作。仅在进入工作态时释放，当前动画和工作循环各自持有帧。
+    if (active) [self.gestureCache removeAllObjects];
+    [self updateLookTracking];
+}
 - (void)startLookTracking {
     if (!self.hasLookRows || self.globalMouseMonitor || self.localMouseMonitor) return;
     __weak PetView *weakSelf = self;
     self.globalMouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
         handler:^(NSEvent *event) {
-            [weakSelf updateLookForScreenPoint:NSEvent.mouseLocation];
+            [weakSelf updateLookForMouseMove];
         }];
     self.localMouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
         handler:^NSEvent *(NSEvent *event) {
-            [weakSelf updateLookForScreenPoint:NSEvent.mouseLocation];
+            [weakSelf updateLookForMouseMove];
             return event;
         }];
 }
@@ -193,10 +200,11 @@ static double BreathRange(double low, double high) {
         [NSEvent removeMonitor:self.localMouseMonitor];
         self.localMouseMonitor = nil;
     }
-    self.lookDirection = -1;
 }
 - (void)updateLookTracking {
-    if (self.hasLookRows) [self startLookTracking];
+    // 工作、隐藏或离开窗口时不需要接收全局移动事件。宠物自身的热区仍由 NSTrackingArea 处理。
+    if (self.hasLookRows && self.window && !self.animationSuspended && !self.agentActive)
+        [self startLookTracking];
     else [self stopLookTracking];
 }
 // 注意力有惯性也有衰减，这是活物和传感器的分水岭。
@@ -212,7 +220,7 @@ static double BreathRange(double low, double high) {
         4.0 + 8.0 * (arc4random_uniform(1000) / 1000.0);
     [self playRow:0 throughFrame:5 oneShot:NO];
 }
-- (void)updateLookForScreenPoint:(NSPoint)screenPoint {
+- (void)updateLookForMouseMove {
     if (self.activeClip && ![self.activeClip isEqual:@"idle"]) return;
     if (!self.hasLookRows || self.draggingPet || self.oneShot || self.agentActive ||
         self.microActive || !self.window) return;
@@ -224,6 +232,8 @@ static double BreathRange(double low, double high) {
         self.attentionUntil = now + 3.0 + 5.0 * (arc4random_uniform(1000) / 1000.0);
     }
 
+    // 通过冷却和概率判断后再向窗口系统查询位置。
+    NSPoint screenPoint = NSEvent.mouseLocation;
     NSPoint windowPoint = [self.window convertPointFromScreen:screenPoint];
     NSPoint localPoint = [self convertPoint:windowPoint fromView:nil];
     if (NSPointInRect(localPoint, self.bounds)) return;
@@ -919,6 +929,7 @@ static double BreathRange(double low, double high) {
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    [self updateLookTracking];
     // 进窗口才知道 backingScaleFactor，缓存要按真实倍率重建；呼吸也从这里起步。
     [self rebuildSpriteCache];
     [self updateBreathingAnimation];

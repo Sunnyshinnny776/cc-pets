@@ -120,7 +120,7 @@ typedef NS_ENUM(NSInteger, PetMicroBehaviorKind) {
 // agent 在干活。
 // 11 行素材额外可以用 row 9/10 的十六向定格：那是素材本来就设计成静止的格子，
 // 定格不违和，且语义纯粹是"朝某个方向看"。
-// 鼠标当前在哪个方向。算法和 updateLookForScreenPoint: 同源，-1 表示算不出来。
+// 鼠标当前在哪个方向。算法和 updateLookForMouseMove 同源，-1 表示算不出来。
 - (NSInteger)directionTowardScreenPoint:(NSPoint)screenPoint {
     if (!self.window) return -1;
     NSPoint center = [self convertPoint:NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds)) toView:nil];
