@@ -529,7 +529,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
 ## CC Bridge
 
 [CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code、Codex 和 Antigravity CLI 会话互发消息并预留文件。
-原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 启用 Sidecar 后支持自动唤醒。
+原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 跟随 CC Bridge 总开关，首次打开过 App 后，开启 Bridge 会自动配置 Sidecar。
 身份识别优先验证会话 ID；按 PID 回退时只接受唯一在线会话，共享宿主下身份不明确会拒绝操作。
 Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送消息和附件，回复会回到原线程。
 多个 Codex 会话共用 app-server PID 时，Agent 在每次 MCP 调用中传入 Bridge hook 提供的当前 `session_id`。

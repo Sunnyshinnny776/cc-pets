@@ -127,7 +127,6 @@ NSDictionary *CCBridgeNormalizeOptions(NSDictionary *raw) {
         @"codexApprove": KnownTools(raw[@"codexApprove"]),
         @"claudeAllow": KnownTools(raw[@"claudeAllow"]),
         @"antigravityAllow": KnownTools(raw[@"antigravityAllow"]),
-        @"antigravityApp": IsJSONBoolean(raw[@"antigravityApp"], YES) ? @YES : @NO,
         @"tabTitle": IsJSONBoolean(raw[@"tabTitle"], YES) ? @YES : @NO,
         // 必须是 @YES / @NO（CFBoolean）：写回开关文件时要落成 JSON 的 true / false，而不是 1 / 0。
         @"wake": IsJSONBoolean(raw[@"wake"], NO) ? @NO : @YES,

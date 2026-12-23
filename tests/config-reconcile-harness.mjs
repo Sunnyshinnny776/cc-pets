@@ -15,6 +15,9 @@ const claudeConfig = path.join(home, ".claude.json"), claudeSettings = path.join
 const codexHooks = path.join(codex, "hooks.json"), toml = path.join(codex, "config.toml");
 const agySettings = path.join(agy, "antigravity-cli/settings.json"), agyHooks = path.join(agy, "config/hooks.json");
 const agyMcp = path.join(agy, "config/mcp_config.json");
+const appConfig = path.join(agy, "config/config.json");
+const sidecar = path.join(agy, "config/sidecars/cc-pets-bridge/sidecar.json");
+const bridgeFlag = path.join(home, ".cc-pets", "bridge-enabled");
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), {mode: 0o600});
 const env = {...process.env, HOME: home, CC_PETS_HOME: path.join(home, ".cc-pets"), CODEX_HOME: codex,
@@ -34,6 +37,23 @@ try {
   run("profile","ensure-defaults");
   run("profile","repair-all","--pet-hooks-only");
   enable();
+  assert.ok(!fs.existsSync(sidecar), "CLI-only profiles skip the App Sidecar");
+  // A previous release persisted false even if the user never chose an App setting.
+  write(bridgeFlag, { ...read(bridgeFlag), antigravityApp: false });
+  fs.mkdirSync(path.join(agy, "antigravity"));
+  write(appConfig, { sidecars: { other: { enabled: true } } });
+  run("bridge", "refresh");
+  assert.equal(read(sidecar).command, read(agyMcp).mcpServers["cc-bridge"].command);
+  assert.equal(read(appConfig).sidecars["cc-pets-bridge"].enabled, true);
+  assert.equal(read(bridgeFlag).wake, false, "wake is independent of the Bridge switch");
+  const app = read(appConfig);
+  app.sidecars["cc-pets-bridge"].projectId = "preserved";
+  write(appConfig, app);
+  run("bridge", "configure", "--agy-app=on");
+  assert.ok(!("antigravityApp" in read(bridgeFlag)));
+  const legacyOff = spawnSync(cli, ["bridge","configure","--agy-app=off"], { env, cwd: home });
+  assert.notEqual(legacyOff.status, 0);
+  assert.equal(read(appConfig).sidecars["cc-pets-bridge"].enabled, true);
   for (const file of [claudeSettings,codexHooks]) {
     const config = read(file);
     const groups = config.hooks.SessionStart;
@@ -74,7 +94,7 @@ try {
   a.mcpServers["cc-bridge"].env.MY_VAR = "keep";
   write(agyMcp,a);
   fs.writeFileSync(toml, '[mcp_servers.cc-bridge]\ncommand="/old/cc-pets"\nargs=["bridge","mcp"]\nstartup_timeout_sec=30\n[mcp_servers.cc-bridge.env]\nMY_VAR="keep"\n');
-  const files = [claudeSettings,codexHooks,agyHooks,agySettings,claudeConfig,agyMcp];
+  const files = [claudeSettings,codexHooks,agyHooks,agySettings,claudeConfig,agyMcp,appConfig,sidecar];
   const snapshots = files.map(file => [fs.readFileSync(file,"utf8"), fs.statSync(file).ino]);
   repair(); repair();
   files.forEach((file,i) => {
@@ -97,6 +117,9 @@ try {
   assert.match(handlers[1].command, /USER_VAR=/);
 
   run("bridge","disable");
+  assert.deepEqual(read(appConfig).sidecars, {
+    other: { enabled: true }, "cc-pets-bridge": { enabled: false, projectId: "preserved" }
+  });
   assert.match(fs.readFileSync(toml,"utf8"),/enabled\s*=\s*false/);
   assert.match(fs.readFileSync(toml,"utf8"),/startup_timeout_sec=30/);
   assert.match(fs.readFileSync(toml,"utf8"),/MY_VAR="keep"/);
@@ -110,6 +133,7 @@ try {
   enable();
   assert.deepEqual(read(claudeConfig).mcpServers["cc-bridge"],c.mcpServers["cc-bridge"]);
   assert.deepEqual(read(agyMcp),a);
+  assert.deepEqual(read(appConfig), app, "enabling Bridge restores the managed Sidecar");
   run("bridge","disable");
   run("--uninstall-integrations");
   assert.deepEqual(read(agyHooks)["cc-pets-cli"], {userLabel:"keep", Stop:[user("before"),user("after")]});
@@ -135,5 +159,16 @@ try {
   assert.equal(fs.readFileSync(toml,"utf8"),otherToml);
   assert.ok(read(claudeSettings).permissions.allow.includes("mcp__cc-bridge__check_inbox"));
   assert.ok(read(agySettings).permissions.allow.includes("mcp(cc-bridge/check_inbox)"));
+  // A Mac with only the App has no CLI profile and no antigravity-cli directory yet.
+  const appHome = path.join(root, "app-only");
+  const appRoot = path.join(appHome, ".gemini");
+  fs.mkdirSync(path.join(appRoot, "antigravity"), {recursive:true});
+  Object.assign(env, { HOME: appHome, CC_PETS_HOME: path.join(appHome, ".cc-pets"),
+    CC_PETS_APPLICATION_SUPPORT_DIR: path.join(appHome, "support"), CC_PETS_STATE_DIR: path.join(appHome, "state") });
+  run("bridge", "enable");
+  const onlyManifest = path.join(appRoot, "config/sidecars/cc-pets-bridge/sidecar.json");
+  assert.equal(read(onlyManifest).command, read(path.join(appRoot, "config/mcp_config.json")).mcpServers["cc-bridge"].command);
+  run("bridge", "disable");
+  assert.ok(!fs.existsSync(onlyManifest));
   console.log("config-reconcile-harness: Codex, Claude and agy passed");
 } finally { fs.rmSync(root,{recursive:true,force:true}); }

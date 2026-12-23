@@ -220,7 +220,7 @@ configuration, not just its running process. Original CLI binaries and desktop c
 [CC Bridge](./CC_BRIDGE.md) is optional and off by default. It lets local Claude Code,
 Codex, and Antigravity CLI sessions exchange messages and reserve files. Antigravity's native
 `agy` interface reads messages on its next model invocation. [Antigravity App](./CC_BRIDGE.md#antigravity-app)
-supports automatic wake-up when its Sidecar is enabled. Session IDs are validated;
+shares the CC Bridge switch. Bridge sets up the Sidecar automatically for an initialized App. Session IDs are validated;
 PID fallback is accepted only for a unique live session. Ambiguous shared-host identities
 are rejected rather than guessed. Codex delivery uses the recipient's Home.
 The optional [Slack adapter](./CC_BRIDGE.md#slack) supports Slack bots and discovers online sessions from Macs registered in a shared Slack channel. Use `computer/session` to send messages and attachments. Replies stay in the original thread.

@@ -94,7 +94,7 @@ void CCBridgeSetEnabled(BOOL enabled, NSDictionary *options) {
     EnsureHomeDirectory();
     NSDictionary *normalized = CCBridgeNormalizeOptions(options);
     CCPetsJSONObject *document = [CCPetsJSONObject new];
-    for (NSString *key in @[@"codexApprove", @"claudeAllow", @"antigravityAllow", @"antigravityApp", @"tabTitle", @"wake", @"editGuard"]) document[key] = normalized[key];
+    for (NSString *key in @[@"codexApprove", @"claudeAllow", @"antigravityAllow", @"tabTitle", @"wake", @"editGuard"]) document[key] = normalized[key];
     NSISO8601DateFormatter *formatter = [NSISO8601DateFormatter new];
     formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
     document[@"enabledAt"] = [formatter stringFromDate:NSDate.date];
@@ -180,11 +180,6 @@ NSDictionary *CCBridgeMergeOptionFlags(NSDictionary *base, NSDictionary<NSString
         if (!tools) return nil;
         next[@"antigravityAllow"] = tools;
     }
-    if (flags[@"antigravityApp"]) {
-        NSNumber *value = CCBridgeParseSwitch(flags[@"antigravityApp"], @"--agy-app", error);
-        if (!value) return nil;
-        next[@"antigravityApp"] = value;
-    }
     if (flags[@"tabTitle"]) {
         NSNumber *value = CCBridgeParseSwitch(flags[@"tabTitle"], @"--tab-title", error);
         if (!value) return nil;
@@ -211,7 +206,6 @@ NSArray<NSString *> *CCBridgeDescribeOptions(NSDictionary *options) {
         LF(L(@"Codex auto-approve: {codexApprove}"), (@{@"codexApprove": codex.count > 0 ? [codex componentsJoinedByString:@", "] : L(@"none")})),
         LF(L(@"Claude allow without asking: {claudeAllow}"), (@{@"claudeAllow": claude.count > 0 ? [claude componentsJoinedByString:@", "] : L(@"none")})),
         LF(L(@"Antigravity allow without asking: {agyAllow}"), (@{@"agyAllow": agy.count > 0 ? [agy componentsJoinedByString:@", "] : L(@"none")})),
-        LF(L(@"Antigravity App integration: {agyApp}"), (@{@"agyApp": [options[@"antigravityApp"] isEqual:@YES] ? L(@"on") : L(@"off")})),
         LF(L(@"Bridge nicknames in tab titles: {tabTitle}"), (@{@"tabTitle": [options[@"tabTitle"] boolValue] ? L(@"on") : L(@"off")})),
         LF(L(@"Wake idle sessions: {wake}"), (@{@"wake": [options[@"wake"] boolValue] ? L(@"on") : L(@"off")})),
         LF(L(@"Pause edits on reserved files: {editGuard}"), (@{@"editGuard": [options[@"editGuard"] boolValue] ? L(@"on") : L(@"off")}))
@@ -488,39 +482,66 @@ NSString *CCBridgeSessionDisplayName(NSDictionary *session) {
     return alias.length > 0 ? [name stringByAppendingFormat:@" · %@", alias] : name;
 }
 
+// 不依赖界面语言，所有账号、客户端和项目共用本机的动物名集合。
+static NSString *GeneratedAnimal(NSDictionary *entry) {
+    if (![entry[@"nameSource"] isEqual:@"generated"]) return nil;
+    NSArray *parts = [StringValue(entry[@"name"]) componentsSeparatedByString:@"."];
+    return parts.count == 3 ? parts.lastObject : nil;
+}
+
 static NSDictionary *NameTakenBy(NSString *name, NSString *sessionId, NSArray<NSDictionary *> *liveSessions) {
     for (NSDictionary *entry in liveSessions) {
-        if (![entry[@"session"] isEqual:sessionId] && [entry[@"name"] isEqual:name]) return entry;
+        if ([entry[@"session"] isEqual:sessionId]) continue;
+        if ([entry[@"name"] isEqual:name] || [GeneratedAnimal(entry) isEqual:name]) return entry;
     }
     return nil;
 }
 
-// 名字是给 Agent 和人看的地址：<账号名>.<项目目录名>.<动物>，例如 claude-x.my-app.otter。段内用 -，段间用 .，
-// 账号名和项目名本身带 - 时也分得清边界。
-// 账号名取多账号里的显示名（默认账号就是 claude / codex），取不到时退回 provider，这样多个账号开在同一项目里
-// 也一眼能分清。动物从 session id 的哈希位置开始找同前缀下第一个没被在线会话占用的，同一会话结果稳定；
-// 词库全被占用才追加序号。总长度控制在 40 以内：账号名最多 12 个字符，项目名用剩下的。
-// ref 由 session id 派生，永不变化，用于重名时消歧。
+// 老版本只按完整地址去重。升级后第一次登记时，较早上线的会话保留昵称。
+// 若原宿主已经退出后恢复会话，优先保留仍在线的会话名。
+static BOOL AnimalConflict(NSDictionary *record, NSArray<NSDictionary *> *liveSessions, BOOL resuming) {
+    NSString *animal = GeneratedAnimal(record);
+    for (NSDictionary *entry in liveSessions) {
+        if ([entry[@"session"] isEqual:record[@"session"]]) continue;
+        if ([entry[@"name"] isEqual:animal]) return YES;
+        if (![GeneratedAnimal(entry) isEqual:animal]) continue;
+        long long other = NumberValue(entry[@"startedAt"]), own = NumberValue(record[@"startedAt"]);
+        if (resuming || other < own ||
+            (other == own && [entry[@"session"] compare:record[@"session"]] == NSOrderedAscending)) return YES;
+    }
+    return NO;
+}
+
+// 从会话 ID 对应的位置开始找空闲动物，整个词库占满后才使用数字后缀。
+static NSString *AllocateAnimalName(NSString *prefix, NSString *sessionId, NSArray<NSDictionary *> *liveSessions) {
+    NSMutableSet *used = [NSMutableSet set];
+    for (NSDictionary *entry in liveSessions) {
+        if ([entry[@"session"] isEqual:sessionId]) continue;
+        NSString *animal = GeneratedAnimal(entry) ?: StringValue(entry[@"name"]);
+        if (animal) [used addObject:animal];
+    }
+    NSArray<NSString *> *animals = NameAnimals();
+    unsigned long long hash = strtoull([CCBridgeSHA1Hex(sessionId) substringToIndex:8].UTF8String, NULL, 16);
+    for (NSUInteger offset = 0; ; offset++) {
+        NSString *animal = animals[(hash + offset) % animals.count];
+        NSUInteger round = offset / animals.count;
+        if (round) animal = [animal stringByAppendingFormat:@"%lu", (unsigned long)(round + 1)];
+        if ([used containsObject:animal]) continue;
+        NSString *base = [prefix substringToIndex:MIN(prefix.length, 39 - animal.length)];
+        NSString *candidate = [NSString stringWithFormat:@"%@.%@", base, animal];
+        if (![used containsObject:candidate]) return candidate;
+    }
+}
+
+// 格式为 <账号名>.<项目目录名>.<动物>，总长不超过 40 个字符。ref 始终由 session id 派生。
 static NSString *AllocateName(NSString *provider, NSString *profileName, NSString *cwd, NSString *sessionId,
     NSArray<NSDictionary *> *liveSessions) {
     NSString *account = NameSlug(profileName, 12);
     if (account.length == 0) account = NameSlug(provider, 12);
     if (account.length == 0) account = @"agent";
-    NSArray<NSString *> *animals = NameAnimals();
-    // 动物词最多 7 个字母，再给兜底序号留 2 位。
     NSString *project = NameSlug(cwd.lastPathComponent, 40 - account.length - 9 - 2);
     if (project.length == 0) project = @"session";
-    NSString *prefix = [NSString stringWithFormat:@"%@.%@", account, project];
-    unsigned long long hash = strtoull([CCBridgeSHA1Hex(sessionId) substringToIndex:8].UTF8String, NULL, 16);
-    for (NSUInteger offset = 0; offset < animals.count; offset++) {
-        NSString *candidate = [NSString stringWithFormat:@"%@.%@", prefix, animals[(hash + offset) % animals.count]];
-        if (!NameTakenBy(candidate, sessionId, liveSessions)) return candidate;
-    }
-    NSString *animal = animals[hash % animals.count];
-    for (NSUInteger index = 2; ; index++) {
-        NSString *candidate = [NSString stringWithFormat:@"%@.%@%lu", prefix, animal, (unsigned long)index];
-        if (!NameTakenBy(candidate, sessionId, liveSessions)) return candidate;
-    }
+    return AllocateAnimalName([NSString stringWithFormat:@"%@.%@", account, project], sessionId, liveSessions);
 }
 
 // 状态卡这类窄地方用的短名：去掉默认名字开头的账号段（claude.my-app.otter → my-app.otter），
@@ -557,11 +578,23 @@ NSString *CCBridgeNormalizeSessionName(id value) {
 
 static NSDictionary *UpsertSession(NSString *sessionId, NSString *provider, NSNumber *pid, NSString *cwd,
     NSString *tty, NSString *status, NSString *preferredName, NSString *profileID,
-    NSString *profileName, NSArray<NSDictionary *> *liveSessions) {
+    NSString *profileName) {
     NSString *safe = CCBridgeSafeSessionId(sessionId);
     if (!safe) return nil;
     long long now = CCPetsMilliseconds();
     NSMutableDictionary *record = [CCBridgeReadSession(safe) mutableCopy];
+    // 常规 hook 不扫描所有在线进程。仅首次分配、旧记录升级和宿主切换需要复查。
+    if (GeneratedAnimal(record)) {
+        BOOL changedHost = pid && ![CCBridgeSessionHostPID(record) isEqual:pid];
+        if (changedHost || ![record[@"globalAnimal"] boolValue]) {
+            NSArray *live = RegisteredLiveSessions();
+            if (AnimalConflict(record, live, changedHost && !CCBridgeSessionLive(record))) {
+                NSString *name = record[@"name"];
+                NSString *prefix = [name substringToIndex:[name rangeOfString:@"." options:NSBackwardsSearch].location];
+                record[@"name"] = AllocateAnimalName(prefix, safe, live);
+            }
+        }
+    }
     if (!record) {
         record = [@{@"session": safe, @"ref": CCBridgeSessionRef(safe), @"startedAt": @(now)} mutableCopy];
         if (provider) record[@"provider"] = provider;
@@ -586,12 +619,14 @@ static NSDictionary *UpsertSession(NSString *sessionId, NSString *provider, NSNu
     if (home.length > 0) record[@"home"] = home;
     if (profileName.length > 0) record[@"profileName"] = profileName;
     if (!StringValue(record[@"name"])) {
+        NSArray *live = RegisteredLiveSessions();
         NSString *custom = CCBridgeNormalizeSessionName(preferredName);
-        record[@"name"] = custom ? AllocateCustomName(custom, safe, liveSessions ?: @[])
+        record[@"name"] = custom ? AllocateCustomName(custom, safe, live)
             : AllocateName(StringValue(record[@"provider"]) ?: @"", StringValue(record[@"profileName"]),
-                StringValue(record[@"cwd"]), safe, liveSessions ?: @[]);
+                StringValue(record[@"cwd"]), safe, live);
         record[@"nameSource"] = custom ? @"custom" : @"generated";
     }
+    if ([record[@"nameSource"] isEqual:@"generated"]) record[@"globalAnimal"] = @YES;
     if (status) record[@"status"] = status;
     record[@"updatedAt"] = @(now);
     CCBridgeWriteJSON(SessionFile(safe), record);
@@ -613,6 +648,7 @@ static NSDictionary *RenameSession(NSString *sessionId, NSString *requestedName,
     NSString *previous = StringValue(record[@"name"]) ?: @"";
     record[@"name"] = name;
     record[@"nameSource"] = @"custom";
+    [record removeObjectForKey:@"globalAnimal"];
     record[@"updatedAt"] = @(CCPetsMilliseconds());
     CCBridgeWriteJSON(SessionFile(record[@"session"]), record);
     return @{@"session": record, @"previous": previous};
@@ -624,7 +660,7 @@ NSDictionary *CCBridgeUpsertSession(NSString *sessionId, NSString *provider, NSN
     NSString *lock = WaitForLock(@"sessions");
     @try {
         return UpsertSession(sessionId, provider, pid, cwd, tty, status, preferredName, profileID,
-            profileName, CCBridgeReadSession(sessionId) ? @[] : RegisteredLiveSessions());
+            profileName);
     } @finally { CCBridgeReleaseLock(lock); }
 }
 
@@ -805,30 +841,91 @@ static BOOL NoticeReserved(NSDictionary *receipt) {
     return [receipt[@"noticeAccepted"] boolValue] || NumberValue(receipt[@"noticeUntil"]) > CCPetsMilliseconds();
 }
 
-// Reserve before invoking the host, without holding the inbox lock during that call.
-// A crashed dispatcher leaves a bounded lease. A retry always uses the same message ID.
-NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *)) {
+// 提醒属于会话。即使 check_inbox 或普通输入已经把原来的队首读走，
+// 仍要等这条提醒到达，它可以带入新的未读消息。
+static NSString *CodexWakeFile(NSString *session) {
+    return [SessionDirectory(@"inbox", session) stringByAppendingPathComponent:@".codex-wake"];
+}
+
+// Stop 在回合中断时可能缺失。只有同一条消息和忙碌状态都已持续五分钟才回退到排队。
+static const long long CodexWakeGrace = 5 * 60 * 1000;
+
+static NSDictionary *ReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *), BOOL *codexRetry) {
     if (!CCBridgeSafeSessionId(session)) return nil;
     return CCBridgeWithLock([@"inbox-" stringByAppendingString:session], ^id {
-        if (!CCBridgeEnabled() || ![CCBridgeOptions()[@"wake"] boolValue] ||
-            !CCBridgeSessionLive(CCBridgeReadSession(session))) return nil;
+        NSDictionary *target = CCBridgeReadSession(session);
+        if (!CCBridgeEnabled() || ![CCBridgeOptions()[@"wake"] boolValue] || !CCBridgeSessionLive(target)) return nil;
         NSDictionary *head = OrderedInboxLocked(session).firstObject;
         if (!head) return nil;
         NSDictionary *receipt = CCBridgeReadReceipt(head[@"id"]);
-        if (!receipt || NumberValue(receipt[@"noticeUntil"]) > CCPetsMilliseconds()) return nil;
-        if ([receipt[@"noticeAccepted"] boolValue] && [head[@"to"][@"provider"] isEqual:@"Codex"]) {
-            // The inbox lock cannot be acquired during output. A surviving claimed file
-            // here means an interrupted consumer: retry the same ID before advancing.
-            NSString *claimed = [SessionDirectory(@"claimed", session) stringByAppendingPathComponent:
-                [head[@"id"] stringByAppendingPathExtension:@"json"]];
-            if (![NSFileManager.defaultManager fileExistsAtPath:claimed]) return nil;
+        long long now = CCPetsMilliseconds();
+        if (!receipt) return nil;
+        if (codexRetry) {
+            if (![target[@"provider"] isEqual:@"Codex"]) return nil;
+            NSDictionary *wake = CCBridgeReadJSON(CodexWakeFile(session));
+            if (NumberValue(wake[@"until"]) > now) {
+                // 会话重启、原队首被提前读走或发送进程中断时，租约到期后再检查。
+                *codexRetry = YES;
+                return nil;
+            }
+            if ([target[@"status"] isEqual:@"busy"] &&
+                now - MAX(NumberValue(target[@"updatedAt"]), NumberValue(head[@"createdAt"])) < CodexWakeGrace) {
+                *codexRetry = YES;
+                return nil;
+            }
+            // 兼容升级前已排队的提醒。claimed 残留表示输出中断，可以重新唤醒。
+            if (!wake && [receipt[@"noticeAccepted"] boolValue] && now - NumberValue(receipt[@"updatedAt"]) < CodexWakeGrace) {
+                NSString *claimed = [SessionDirectory(@"claimed", session) stringByAppendingPathComponent:
+                    [head[@"id"] stringByAppendingPathExtension:@"json"]];
+                if (![NSFileManager.defaultManager fileExistsAtPath:claimed]) {
+                    *codexRetry = YES;
+                    return nil;
+                }
+            }
+        }
+        if (NumberValue(receipt[@"noticeUntil"]) > now) {
+            if (codexRetry) *codexRetry = YES;
+            return nil;
         }
         NSString *line = format(head);
-        CCBridgeUpdateReceipt(head[@"id"], @{@"wakeLine": line, @"noticeUntil": @(CCPetsMilliseconds() + (long long)(lease * 1000)),
-            @"noticeAccepted": @NO, @"noWake": @NO, @"transport": @{@"kind": @"inbox"}});
+        NSNumber *until = @(now + (long long)(lease * 1000));
         NSMutableDictionary *reserved = [head mutableCopy];
         reserved[@"wakeLine"] = line;
+        if (codexRetry) {
+            if ([target[@"status"] isEqual:@"busy"]) reserved[@"busySince"] = target[@"updatedAt"];
+            reserved[@"wakeToken"] = RandomHex(12);
+            CCBridgeWriteJSON(CodexWakeFile(session), @{@"id": head[@"id"], @"token": reserved[@"wakeToken"], @"until": until});
+        }
+        CCBridgeUpdateReceipt(head[@"id"], @{@"wakeLine": line, @"noticeUntil": until,
+            @"noticeAccepted": @NO, @"noWake": @NO, @"transport": @{@"kind": @"inbox"}});
         return reserved;
+    });
+}
+
+NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *)) {
+    return ReserveWakeHead(session, lease, format, NULL);
+}
+
+NSDictionary *CCBridgeReserveCodexWake(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *), BOOL *retry) {
+    *retry = NO;
+    return ReserveWakeHead(session, lease, format, retry);
+}
+
+NSDictionary *CCBridgeFinishCodexWake(NSDictionary *head, NSDictionary *patch) {
+    NSString *session = CCBridgeSafeSessionId(head[@"to"][@"session"]);
+    if (!session) return nil;
+    return CCBridgeWithLock([@"inbox-" stringByAppendingString:session], ^id {
+        NSString *file = CodexWakeFile(session);
+        NSDictionary *wake = CCBridgeReadJSON(file);
+        // queue 返回前 hook 可能已经认领了消息，或新一轮调度已接管租约。
+        if (![wake[@"token"] isEqual:head[@"wakeToken"]]) return CCBridgeReadReceipt(head[@"id"]);
+        if ([patch[@"noticeAccepted"] boolValue]) {
+            CCBridgeWriteJSON(file, @{@"id": head[@"id"], @"token": head[@"wakeToken"],
+                @"until": @(CCPetsMilliseconds() + CodexWakeGrace)});
+        } else if (patch[@"noticeUntil"] || patch[@"status"]) {
+            unlink(file.fileSystemRepresentation);
+        } // 超时只更新失败原因，原租约继续有效。
+        return CCBridgeUpdateReceipt(head[@"id"], patch);
     });
 }
 
@@ -867,8 +964,14 @@ NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId) {
 static const NSUInteger InboxBatchLimit = 8 * 1024;
 static const NSUInteger InboxEntryOverhead = 256;
 
-NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait) {
+NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait, NSString *codexNotice) {
     return ClaimInbox(sessionId, wait, ^NSArray<NSDictionary *> *(NSArray<NSDictionary *> *entries) {
+        if (codexNotice) {
+            NSString *file = CodexWakeFile(sessionId);
+            NSDictionary *wake = CCBridgeReadJSON(file);
+            if ([CCBridgeReadReceipt(wake[@"id"])[@"wakeLine"] isEqual:codexNotice])
+                unlink(file.fileSystemRepresentation);
+        }
         NSUInteger total = 0, count = 0;
         for (NSDictionary *entry in entries) {
             NSArray *files = [entry[@"attachments"] isKindOfClass:NSArray.class] ? entry[@"attachments"] : @[];
@@ -917,6 +1020,7 @@ NSUInteger CCBridgePendingCount(id sessionId) {
 
 // 调用方持有该信箱的锁。空目录一并删掉，否则已退出的会话会在状态目录里留下痕迹。
 static void AbandonInboxLocked(NSString *sessionId, NSString *reason) {
+    unlink(CodexWakeFile(sessionId).fileSystemRepresentation);
     unlink([SessionDirectory(@"inbox", sessionId) stringByAppendingPathComponent:@".sequence"].fileSystemRepresentation);
     for (NSString *kind in @[@"inbox", @"claimed"]) {
         NSString *directory = SessionDirectory(kind, sessionId);
@@ -1316,7 +1420,7 @@ BOOL CCBridgeSessionLive(NSDictionary *session) {
     }
     NSNumber *pid = CCBridgeSessionHostPID(session);
     if ([provider isEqual:CCBridgeAntigravityAppProvider]) {
-        return pid.intValue > 1 && [CCBridgeOptions()[@"antigravityApp"] isEqual:@YES] && AntigravityAppHost(pid.intValue);
+        return pid.intValue > 1 && CCBridgeEnabled() && AntigravityAppHost(pid.intValue);
     }
     if (pid) {
         if (!CCBridgeProcessAlive(pid.intValue)) return NO;
