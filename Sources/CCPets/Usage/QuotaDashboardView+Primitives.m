@@ -19,7 +19,7 @@
 - (NSColor *)agentStatusColor {
     return self.activeAgentCount > 0 ? NSColor.systemGreenColor : self.secondaryColor;
 }
-- (void)drawSystemMetricsEndingAtX:(CGFloat)rightEdge y:(CGFloat)y {
+- (NSArray<NSDictionary *> *)systemMetrics {
     NSMutableArray<NSDictionary *> *metrics = [NSMutableArray array];
     if (self.systemCPUEnabled) {
         NSString *value = self.systemCPUPercent
@@ -45,6 +45,28 @@
             @"color": [NSColor colorWithRed:32.0 / 255.0 green:214.0 / 255.0
                 blue:165.0 / 255.0 alpha:1]}];
     }
+    return metrics;
+}
+- (NSAttributedString *)iconForMetric:(NSDictionary *)metric font:(NSFont *)font {
+    NSImage *icon = [NSImage imageWithSystemSymbolName:metric[@"symbol"]
+        accessibilityDescription:metric[@"label"]];
+    BOOL temperature = [metric[@"symbol"] isEqualToString:@"thermometer.medium"];
+    NSImageSymbolConfiguration *sizeConfiguration = [NSImageSymbolConfiguration
+        configurationWithPointSize:temperature ? 16 : 14 weight:NSFontWeightSemibold];
+    NSImageSymbolConfiguration *colorConfiguration =
+        [NSImageSymbolConfiguration configurationWithHierarchicalColor:metric[@"color"]];
+    NSTextAttachment *attachment = [NSTextAttachment new];
+    attachment.image = [icon imageWithSymbolConfiguration:
+        [sizeConfiguration configurationByApplyingConfiguration:colorConfiguration]];
+    CGFloat iconSize = temperature ? 18 : 16;
+    attachment.bounds = NSMakeRect(0, (font.capHeight - iconSize) / 2.0, iconSize, iconSize);
+    return [NSAttributedString attributedStringWithAttachment:attachment];
+}
+- (void)drawSystemMetricsEndingAtX:(CGFloat)rightEdge y:(CGFloat)y {
+    NSArray *metrics = [self systemMetrics];
+    self.displayedMetrics = metrics;
+    // 只复用上一帧中图标、颜色和辅助功能描述均未变化的项，最多三个。
+    NSMutableDictionary *icons = [NSMutableDictionary dictionary];
     NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
     NSMutableAttributedString *statusLine = [NSMutableAttributedString new];
     for (NSUInteger index = 0; index < metrics.count; index++) {
@@ -53,23 +75,8 @@
         NSColor *color = metric[@"color"];
         NSDictionary *attributes = @{NSFontAttributeName: font,
             NSForegroundColorAttributeName: [self textColor:color]};
-        NSImage *icon = [NSImage imageWithSystemSymbolName:metric[@"symbol"]
-            accessibilityDescription:label];
-        NSImageSymbolConfiguration *sizeConfiguration =
-            [NSImageSymbolConfiguration configurationWithPointSize:
-                [metric[@"symbol"] isEqualToString:@"thermometer.medium"] ? 16 : 14
-                weight:NSFontWeightSemibold];
-        NSImageSymbolConfiguration *colorConfiguration =
-            [NSImageSymbolConfiguration configurationWithHierarchicalColor:metric[@"color"]];
-        icon = [icon imageWithSymbolConfiguration:
-            [sizeConfiguration configurationByApplyingConfiguration:colorConfiguration]];
-        NSTextAttachment *attachment = [NSTextAttachment new];
-        attachment.image = icon;
-        CGFloat iconSize = [metric[@"symbol"] isEqualToString:@"thermometer.medium"] ? 18 : 16;
-        attachment.bounds = NSMakeRect(0, (font.capHeight - iconSize) / 2.0,
-            iconSize, iconSize);
-        [statusLine appendAttributedString:[NSAttributedString
-            attributedStringWithAttachment:attachment]];
+        icons[metric] = self.metricIcons[metric] ?: [self iconForMetric:metric font:font];
+        [statusLine appendAttributedString:icons[metric]];
         [statusLine appendAttributedString:[[NSAttributedString alloc]
             initWithString:@"  " attributes:attributes]];
         [statusLine appendAttributedString:[[NSAttributedString alloc]
@@ -82,6 +89,7 @@
                 initWithString:@"    │    " attributes:separatorAttributes]];
         }
     }
+    self.metricIcons = icons;
     CGFloat width = ceil(statusLine.size.width);
     [statusLine drawInRect:NSMakeRect(rightEdge - width, y, width + 1, 20)];
 }

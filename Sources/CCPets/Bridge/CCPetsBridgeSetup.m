@@ -356,13 +356,14 @@ NSArray<NSString *> *CCBridgeInstallForProfile(NSDictionary *profile, NSDictiona
     NSString *home = [profile[@"home"] isKindOfClass:NSString.class] ? profile[@"home"] : @"";
     if ([provider isEqual:@"antigravity"]) {
         NSDictionary *options = CCBridgeNormalizeOptions(rawOptions);
-        BOOL appEnabled = [options[@"antigravityApp"] boolValue];
+        BOOL appAvailable = CCPetsAntigravityAppAvailable(profile);
         // The App's MCP and Sidecar must run the same Bridge build, including when upgrading
         // an existing CLI-only MCP registration from a different installation.
-        BOOL ensureMcp = appEnabled && CCBridgeShouldTouchMCP() && CCPetsProfileIsOfficialDefault(profile);
+        BOOL ensureMcp = appAvailable && CCBridgeShouldTouchMCP();
         NSArray *report = CCPetsInstallAntigravityBridge(profile, options[@"antigravityAllow"], registerMcp || ensureMcp);
         CCPetsConfigureAntigravityBridgeTitle(profile, [options[@"tabTitle"] boolValue]);
-        return [report arrayByAddingObjectsFromArray:CCPetsConfigureAntigravityAppSidecar(profile, appEnabled)];
+        if (!appAvailable) return report;
+        return [report arrayByAddingObjectsFromArray:CCPetsConfigureAntigravityAppSidecar(profile, YES)];
     }
     if (home.length == 0 || (![provider isEqualToString:@"claude"] && ![provider isEqualToString:@"codex"])) {
         [NSException raise:@"CCBridgeConfig" format:@"Invalid Agent profile."];

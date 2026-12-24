@@ -57,7 +57,6 @@ cc-pets bridge configure --edit-guard=off       # Turn off the reservation edit 
 | --- | --- |
 | `--approve` / `--codex-approve` / `--claude-allow` | Tools that skip approval. Use groups `view` (list sessions, list reservations, read inbox), `send`, `reserve` (reserve / release), `name`, or tool names. Codex gets a marked block at the end of `~/.codex/config.toml`; Claude gets entries in `~/.claude/settings.json` `permissions.allow` (only `mcp__cc-bridge__*` entries are touched). `disable` removes Bridge-managed approvals. If the Codex server has user-defined settings, environment variables or tool permissions, its registration is kept with `enabled = false` |
 | `--agy-allow` | Opt in to skipping approval for Antigravity CLI. Use the same groups or tool names. `--agy-allow=` clears the list. `--approve` applies to Codex and Claude |
-| `--agy-app=on\|off` | Enable the Antigravity App Sidecar in the default Gemini root. Defaults to off |
 | `--tab-title=on\|off` | Append the Bridge nickname to CLI terminal tab titles. Defaults to off |
 | `--wake=on\|off` | Wake idle Claude Code, supported Codex, and Sidecar-enabled Antigravity App sessions automatically (default on). When off, messages wait in the inbox until the recipient's next prompt, which saves tokens |
 | `--edit-guard=on\|off` | Pause the first edit to a file another session reserved (default on) |
@@ -151,11 +150,10 @@ See [Antigravity CLI authentication](https://antigravity.google/docs/cli/install
 
 ### Antigravity App
 
-Opt in to App conversations by enabling the Sidecar.
-
-```bash
-cc-pets bridge enable --agy-app=on
-```
+Antigravity App and CLI share the CC Bridge switch. Open the App once to initialize
+`~/.gemini/antigravity`. Enabling CC Bridge then configures the Sidecar and MCP automatically.
+If you install the App later, run `cc-pets bridge refresh`. The old `antigravityApp` setting no
+longer applies. The `--wake` option still controls automatic wake-up.
 
 Restart the App to load the Sidecar and Bridge MCP server. Start a turn in each conversation you
 want to receive messages in, then use `cc-pets bridge status` or `list_agents` from another session
@@ -163,8 +161,8 @@ to find its Bridge name. Keep the App running so the Sidecar can wake the conver
 auto-wake is on, the Sidecar posts the head message’s summary to the existing conversation with
 `agentapi`. The hook injects the peer’s body and reply address in a separate `systemMessage`.
 
-The Sidecar uses the App's default `~/.gemini` root. `cc-pets bridge configure --agy-app=off` removes
-the managed Sidecar and its App setting. [Google Sidecars documentation](https://antigravity.google/docs/sidecars#agentapi)
+Disabling CC Bridge removes the managed Sidecar or disables it in place if its configuration
+contains extra fields. Custom CLI roots skip the App Sidecar. [Google Sidecars documentation](https://antigravity.google/docs/sidecars#agentapi)
 
 ### Current session identity
 
@@ -191,9 +189,12 @@ and tool definitions with `session_id`.
 ### Session names
 
 Default names look like `<account>.<project-directory>.<animal>`, for example `claude.my-app.otter` or
-`claude-x.my-app.panda`. The account part is the name shown on the Multi-Account page (`claude` / `codex` for the
-default accounts), and the animal comes from a list of 100, so online sessions of the same account and project never
-share a name. Names stay within 40 characters; long project directory names are truncated.
+`claude-x.my-app.panda`. The account part is the name shown on the Multi-Account page (`claude`, `codex` or `gemini` for the
+default accounts). All online sessions on this Mac share a pool of 100 animals across clients,
+accounts and projects. Numeric suffixes start when the pool is exhausted. If two existing sessions
+share an animal, the earlier session keeps it and the later one gets a free animal when it next
+registers. The ref stays the same. Custom names are preserved. Long directory names are truncated
+to keep the full name within 40 characters.
 When several terminals share a directory, give them memorable names:
 
 ```bash
@@ -300,7 +301,7 @@ Just ask: "Reserve src/api before you start the refactor, and release it when yo
 
 | Recipient | Idle | Busy | Exited |
 | --- | --- | --- | --- |
-| Codex | Woken immediately through `codex queue` | Queued after the current turn | Not delivered; receipt is undeliverable |
+| Codex | Woken immediately through `codex queue` | Held in the inbox. Woken after the turn only if unread messages remain | Not delivered; receipt is undeliverable |
 | Claude Code | Woken by a background `asyncRewake` watcher | Injected into the current turn | Not delivered; receipt is undeliverable |
 | Antigravity CLI (`agy`) | Waits for the next model invocation | Picked up on a subsequent model invocation | Not delivered; receipt is undeliverable |
 | Antigravity App with Sidecar enabled | Starts a new turn in the existing conversation | Waits for the conversation or its next model invocation | Not delivered once the App is offline |
@@ -321,7 +322,8 @@ that order. Messages stored before the upgrade come first in their original ID o
 All four receivers show notices such as `● cc-bridge · piglet · New message: Ping`. Generated pet names use English. Custom names and summaries retain their original text. Delivery IDs stay internal.
 
 - When several messages are waiting, Codex and Claude receive all the bodies in one turn, in inbox order, with the handling notes written once. A batch holds about 8 KB; the rest follows in the next one.
-- Codex queues one notice at a time. When it runs, UserPromptSubmit supplies the bodies and shows one `↳ Hook · ● cc-bridge · …` line for each remaining message; those lines stay out of the model context. If the messages were already read with a user prompt or `check_inbox`, the late notice is stopped: it shows `Hook stopped` and makes no model call.
+- A busy Codex session can read messages with `check_inbox`. If it reads them all, `Stop` skips the wake. Otherwise Bridge queues one notice for the session. To recover from a missing `Stop`, Bridge can queue a wake once the session has been busy and the oldest pending message has been unread for at least five minutes.
+- When the notice arrives, `UserPromptSubmit` supplies the bodies and shows one `↳ Hook · ● cc-bridge · …` line for each remaining message. Those lines stay out of the model context. If a user prompt or `check_inbox` reads all the messages after a notice has already been queued, the late notice can still show `Hook stopped` without calling the model.
 - The Antigravity App is notified of the head only, and PreInvocation injects one body in inbox order, even for identical summaries.
 - Claude shows one summary line per message. The bundled `cc-bridge-notices@cc-pets-local` plugin draws them below the hook feedback in Claude Code terminals on v2.1.314 or later. Antigravity CLI receives one message at its next PreInvocation.
 - Handle the injected body directly. If it is missing, `check_inbox()` reads the waiting messages. To reply, send the reply body with `send_message` to the address supplied by the envelope.

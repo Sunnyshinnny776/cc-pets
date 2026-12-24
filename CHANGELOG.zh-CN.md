@@ -6,6 +6,9 @@
 
 ## [Unreleased]
 
+- Antigravity App 跟随 CC Bridge 总开关，开启 Bridge 时自动为已初始化的 App 配置 Sidecar。
+- 本机在线会话的动物昵称跨客户端、账号和项目去重，已有会话保留原来的 ref。
+
 ## [2.6.0] - 2026-12-20
 
 ### 新功能

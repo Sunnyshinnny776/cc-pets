@@ -220,7 +220,7 @@ configuration, not just its running process. Original CLI binaries and desktop c
 [CC Bridge](./CC_BRIDGE.md) is optional and off by default. It lets local Claude Code,
 Codex, and Antigravity CLI sessions exchange messages and reserve files. Antigravity's native
 `agy` interface reads messages on its next model invocation. [Antigravity App](./CC_BRIDGE.md#antigravity-app)
-supports automatic wake-up when its Sidecar is enabled. Session IDs are validated;
+shares the CC Bridge switch. Bridge sets up the Sidecar automatically for an initialized App. Session IDs are validated;
 PID fallback is accepted only for a unique live session. Ambiguous shared-host identities
 are rejected rather than guessed. Codex delivery uses the recipient's Home.
 The optional [Slack adapter](./CC_BRIDGE.md#slack) supports Slack bots and discovers online sessions from Macs registered in a shared Slack channel. Use `computer/session` to send messages and attachments. Replies stay in the original thread.
@@ -733,12 +733,15 @@ external assets.
 - Token accounting also reads local Codex SQLite logs and thread metadata, and keeps derived usage totals and incremental-read cursors in local caches; it does not upload those logs.
 - Installed terminal extensions listen only on `127.0.0.1` and authenticate local requests. They store instance metadata and a local access token in `~/Library/Application Support/CC Pets/ide-instances/` with owner-only permissions. Extension installation writes to the selected IDE’s plugin/extension directory after confirmation; scripted terminal jumps require macOS Automation permission.
 - Codex quota is read through the official Codex App Server started from your installed Codex CLI with its existing sign-in; Claude quota comes from the status line input Claude Code passes locally. Token counts are read from local Codex and Claude Code files.
+- Antigravity token counts are read from local CLI and App transcripts. Subscription quota comes from running your installed `agy` with its existing sign-in (`agy -p /usage --output-format json`).
 - To tell API accounts from subscription accounts, CC Pets reads the authentication settings in each registered Home (Claude `settings.json`; Codex `auth.json` and `config.toml`) and may run that Home's `claude auth status` / `codex login status` locally. Only the resulting mode is kept, in memory; keys, emails and command output are not stored.
 - Diagnostics repairs back up the affected configuration files and scripts to `~/Library/Application Support/CC Pets/diagnostic-backups/` (owner-only) before changing them; the backups stay on this Mac.
 - Hooks write redacted state events and quota cache files to the current user's temporary directory. Events may include working-directory, Home and transcript paths for session labels and lifecycle tracking, but not transcript contents.
 - Local quota history is disabled by default and retains seven days when enabled.
 - Status cards show session labels, state and redacted tool categories; tooltips may show the full session name and working directory. Agent notifications show provider and redacted status, without conversation content.
 - By default, CC Pets uploads no conversations, quotas, credentials, or usage statistics. CC Pets contains no telemetry. The optional Slack adapter posts messages addressed to Slack peers, including the sender’s Bridge name and ref, to their configured channels. Attachments sent across Macs are uploaded to the channel and visible to its members. Computer peers also exchange session names, routing identifiers, providers and busy/idle states.
+- Slack tokens saved under Remote Connections are stored in your macOS Keychain. `~/.cc-pets/bridge-remote.json` keeps only references to them, along with the channel and computer settings.
+- Opening **Discover Pets** or using `cc-pets pet` to search or install requests the pet list, previews and assets from `petdex.dev` and `assets.petdex.dev`. These requests carry the CC Pets version but no account or usage data. Lists and previews are cached under `~/.cc-pets/cache/`.
 - On launch, and when a CLI reopens the running pet, CC Pets asks the npm registry for the latest version (at most once every 10 minutes per run); only when a newer version exists does it read that version's committed release notes from the tag through raw.githubusercontent.com, then jsDelivr, with the GitHub Release API as a fallback. These requests carry no account or usage data.
 - Exiting the pet or running `cc-pets uninstall` leaves no background daemon running.
 - [CC Bridge](./CC_BRIDGE.md) is off by default. When enabled, messages between sessions are stored

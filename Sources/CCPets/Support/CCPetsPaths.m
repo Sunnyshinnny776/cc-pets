@@ -52,7 +52,7 @@ NSString *DefaultAntigravityAppConfigDirectory(void) {
     return [home stringByAppendingPathComponent:@".gemini"];
 }
 
-// 额度是按账号的。一台机器上可以有多个配置目录（例如 ~/.claude 和 ~/.claude-nw），
+// 额度是按账号的。一台机器上可以有多个配置目录（例如 ~/.claude 和 ~/.claude-example），
 // 各自是不同账号、不同额度周期。共用一个文件的话两边的 statusline 会互相覆盖，
 // 面板就会把 A 账号的剩余百分比配上 B 账号的用量。因此按配置目录分文件。
 static uint64_t StablePathHash(NSString *path) {

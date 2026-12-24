@@ -46,7 +46,7 @@ prerelease，并使用如 `2.2.1-rc.1` 的预发布版本号。`main` 仅负责�
 GitHub Release 和 tag。提交到 `main` 前，代码、文档、截图与验证必须全部完成；
 在 `main` 完成集成验证后才能发布正式版本。
 测试版本需显式安装，自动更新器只接受正式版本号。
-当前 GitHub 正式版本为 **v2.5.0**，包含菜单栏模式、更清楚的会话状态与生命周期跟踪，以及 CC Bridge 身份、文件预留和消息投递修复。
+当前 GitHub 正式版本为 **v2.6.0**，包含高清 ByteMochi、发现宠物与桌宠工作室、Antigravity CLI 和 App 跟踪、通过 Slack 跨 Mac 收发消息和文件，以及闪退与终端跳转修复。
 验证和交接状态见[发布状态](docs/release-status.md)。
 
 ## 多语言

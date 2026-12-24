@@ -221,7 +221,7 @@ static NSString *ModelFromTurnContextLine(NSData *lineData) {
 static NSDictionary *TokenCountsBySubtracting(NSDictionary *totals, NSDictionary *baseline);
 
 // 同一批窗口只取一次快照。增量构建使用私有副本，读取失败时保留上一次完整结果。
-static NSDictionary *ReadSessionSummary(NSURL *url, NSMutableDictionary *cache,
+NSDictionary *ReadCodexSessionSummary(NSURL *url, NSMutableDictionary *cache,
     BOOL trackModels, BOOL *failed) {
     NSDictionary *prior = cache[url.path];
     if (!ValidSummary(prior, trackModels)) prior = nil;
@@ -372,7 +372,7 @@ static NSDictionary *ReadSessionSummary(NSURL *url, NSMutableDictionary *cache,
 }
 
 NSDictionary *TokenSessionSummaryTracking(NSURL *url, NSMutableDictionary *cache, BOOL trackModels) {
-    return ReadSessionSummary(url, cache, trackModels, NULL);
+    return ReadCodexSessionSummary(url, cache, trackModels, NULL);
 }
 
 // 累计值相减，而不是累加窗口内的 last_token_usage：Codex 会把同一份 token_count
@@ -483,7 +483,7 @@ NSArray<NSDictionary *> *CodexTokenSummaries(NSArray<NSURL *> *urls, NSMutableDi
     *incomplete = NO;
     for (NSURL *url in urls) @autoreleasepool {
         BOOL failed = YES;
-        NSDictionary *summary = ReadSessionSummary(url, cache, NO, &failed);
+        NSDictionary *summary = ReadCodexSessionSummary(url, cache, NO, &failed);
         if (failed) *incomplete = YES;
         if (summary) [summaries addObject:summary];
     }

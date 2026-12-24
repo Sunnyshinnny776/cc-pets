@@ -7,6 +7,9 @@ truth for the version.
 
 ## [Unreleased]
 
+- Antigravity App follows the CC Bridge switch. Bridge configures the Sidecar automatically for an initialized App.
+- Generated animal nicknames are unique across local online sessions, including different clients, accounts and projects. Existing sessions retain their refs.
+
 ## [2.6.0] - 2026-12-20
 
 ### New features

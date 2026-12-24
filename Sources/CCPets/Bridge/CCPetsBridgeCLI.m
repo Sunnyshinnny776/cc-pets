@@ -56,14 +56,18 @@ static NSArray<NSDictionary *> *HoldForOutput(NSArray<NSDictionary *> *messages,
     return messages;
 }
 
+static void ScheduleCodexWakeIfPending(NSString *session) {
+    if (CCBridgePendingCount(session) > 0 && [CCBridgeOptions()[@"wake"] boolValue])
+        CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"dispatch-codex", session]);
+}
+
 static void FinishInboxOutput(BOOL written) {
     NSDictionary *pending = PendingInboxOutput;
     PendingInboxOutput = nil;
     if (!pending) return;
     @try {
         CCBridgeFinishInbox(pending[@"session"], pending[@"messages"], written ? pending[@"transport"] : nil);
-        if (written && [pending[@"codex"] boolValue] && CCBridgePendingCount(pending[@"session"]) > 0)
-            CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"dispatch-codex", pending[@"session"]]);
+        if (written && [pending[@"codex"] boolValue]) ScheduleCodexWakeIfPending(pending[@"session"]);
     } @catch (NSException *exception) {
         // 输出已经完成，不能再输出第二条协议响应；未确认文件留给下次恢复。
     }
@@ -94,7 +98,6 @@ static NSString *USAGE(void) {
         "  --claude-allow=<list>  Allow without asking in Claude only\n"
         "  --agy-allow=<list>     Allow without asking in Antigravity only\n"
         "                         Use groups view, send, reserve, name, or tool names; pass an empty value to clear\n"
-        "  --agy-app=on|off       Enable or disable the Antigravity App Sidecar (off by default)\n"
         "  --tab-title=on|off     Append Bridge nicknames to CLI terminal titles (off by default)\n"
         "  --wake=on|off          Wake supported idle sessions automatically (off saves tokens; messages arrive with the next user input)\n"
         "  --edit-guard=on|off    Pause once when editing a file another session reserved\n"
@@ -133,9 +136,9 @@ static NSString *ParseFlag(NSMutableArray<NSString *> *arguments, NSString *name
 static NSDictionary<NSString *, NSString *> *ReadOptionFlags(NSMutableArray<NSString *> *arguments) {
     NSMutableDictionary<NSString *, NSString *> *flags = [NSMutableDictionary dictionary];
     NSDictionary<NSString *, NSString *> *names = @{@"approve": @"approve", @"codex-approve": @"codexApprove",
-        @"claude-allow": @"claudeAllow", @"agy-allow": @"antigravityAllow", @"agy-app": @"antigravityApp",
+        @"claude-allow": @"claudeAllow", @"agy-allow": @"antigravityAllow",
         @"tab-title": @"tabTitle", @"wake": @"wake", @"edit-guard": @"editGuard"};
-    for (NSString *flag in @[@"approve", @"codex-approve", @"claude-allow", @"agy-allow", @"agy-app", @"tab-title", @"wake", @"edit-guard"]) {
+    for (NSString *flag in @[@"approve", @"codex-approve", @"claude-allow", @"agy-allow", @"tab-title", @"wake", @"edit-guard"]) {
         NSString *value = ParseFlag(arguments, flag);
         if (value) flags[names[flag]] = value;
     }
@@ -144,6 +147,13 @@ static NSDictionary<NSString *, NSString *> *ReadOptionFlags(NSMutableArray<NSSt
 
 static NSDictionary *MergedOptions(NSDictionary *base, NSMutableArray<NSString *> *arguments) {
     NSString *error = nil;
+    // 兼容旧的开启命令。不能把旧版单独关闭 App 的请求误解为关闭整个 Bridge。
+    NSString *legacy = ParseFlag(arguments, @"agy-app");
+    if (legacy) {
+        NSNumber *value = CCBridgeParseSwitch(legacy, @"--agy-app", &error);
+        if (!value) Fail(error);
+        if (!value.boolValue) Fail(L(@"Antigravity App now follows the CC Bridge switch. Remove --agy-app=off to continue."));
+    }
     NSDictionary *options = CCBridgeMergeOptionFlags(base, ReadOptionFlags(arguments), &error);
     if (!options) Fail(error);
     // 拼错的选项不能当成"没给"：用户以为改了，其实什么都没变。
@@ -224,7 +234,7 @@ static NSDictionary *InjectPending(NSString *sessionId, NSString *eventName, NSS
     if ([provider isEqual:@"Claude"] && [StringValue(prompt) hasPrefix:@"<task-notification>"] &&
         [prompt containsString:@"<summary>Stop hook feedback</summary>"]) return identityOnly;
     BOOL codex = [provider isEqual:@"Codex"], notice = codex && IsCodexNotice(prompt);
-    NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(sessionId, notice), sessionId, @"prompt-inject", provider);
+    NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(sessionId, notice, notice ? prompt : nil), sessionId, @"prompt-inject", provider);
     if (messages.count == 0) {
         // 提醒对应的正文已经被读走：停掉这一轮，不调用模型。等锁超时会抛异常，不会走到这里。
         return notice ? @{@"continue": @NO} : identityOnly;
@@ -297,7 +307,6 @@ static NSDictionary *HandleAntigravityHook(NSString *event, NSDictionary *payloa
     BOOL app = [provider isEqual:CCBridgeAntigravityAppProvider];
     if (!sessionId || (!app && ![provider isEqual:CCBridgeAntigravityProvider])) return nil;
     NSDictionary *options = CCBridgeOptions();
-    if (app && ![options[@"antigravityApp"] boolValue]) return nil;
 
     NSDictionary *known = CCBridgeReadSession(sessionId);
     if (known && ![known[@"provider"] isEqual:provider] && CCBridgeSessionLive(known)) return nil;
@@ -385,6 +394,9 @@ static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NS
         return nil;
     }
     NSString *status = @{@"SessionStart": @"idle", @"UserPromptSubmit": @"busy", @"Stop": @"idle"}[event];
+    // 压缩上下文也会触发 SessionStart，当前回合仍可能在运行。
+    if ([provider isEqual:@"Codex"] && [event isEqual:@"SessionStart"] && [payload[@"source"] isEqual:@"compact"] &&
+        [known[@"status"] isEqual:@"busy"]) status = @"busy";
     NSNumber *pid = observedPID ?: CCBridgeSessionHostPID(known);
     BOOL titleEnabled = CCBridgeTerminalTitleEnabled();
     BOOL interactiveEvent = [event isEqual:@"SessionStart"] || [event isEqual:@"UserPromptSubmit"];
@@ -420,9 +432,7 @@ static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NS
         } @catch (NSException *exception) {}
     }
 
-    if ([provider isEqual:@"Codex"] && ([event isEqual:@"SessionStart"] || [event isEqual:@"Stop"]) &&
-        CCBridgePendingCount(sessionId) > 0 && [CCBridgeOptions()[@"wake"] boolValue])
-        CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"dispatch-codex", sessionId]);
+    if ([provider isEqual:@"Codex"] && [status isEqual:@"idle"]) ScheduleCodexWakeIfPending(sessionId);
 
     if ([event isEqualToString:@"SessionStart"]) {
         // 清理失败不能影响身份注入。
@@ -445,8 +455,12 @@ static NSDictionary *HandleAgentHook(NSString *provider, NSString *sessionId, NS
             }
             stopped = [output[@"continue"] isEqual:@NO];
             // 被停掉的回合不会触发 Stop，会话和桌宠都不能记成忙碌。
-            if (stopped) CCBridgeUpsertSession(sessionId, provider, pid, StringValue(payload[@"cwd"]), tty, @"idle", nil,
-                CCPetsEnvironmentValue(@"CC_PETS_PROFILE_ID"), CCPetsEnvironmentValue(@"CC_PETS_PROFILE_NAME"), @[]);
+            if (stopped) {
+                CCBridgeUpsertSession(sessionId, provider, pid, StringValue(payload[@"cwd"]), tty, @"idle", nil,
+                    CCPetsEnvironmentValue(@"CC_PETS_PROFILE_ID"), CCPetsEnvironmentValue(@"CC_PETS_PROFILE_NAME"), @[]);
+                // 空提醒与恢复 idle 之间刚好入箱的消息也要唤醒。
+                ScheduleCodexWakeIfPending(sessionId);
+            }
             return output;
         } @finally {
             if (!stopped && [provider isEqual:@"Codex"] && IsCodexNotice(payload[@"prompt"])) RecordHookEvent(payload, provider, nil);
@@ -569,7 +583,7 @@ static int WatchCommand(void) {
             }
             // 这里每秒走一次：信箱空着时只列目录，不去写删锁文件。
             NSArray<NSDictionary *> *messages = CCBridgePendingCount(sessionId) > 0
-                ? HoldForOutput(CCBridgeClaimInboxBatch(sessionId, NO), sessionId, @"claude-rewake", @"Claude") : @[];
+                ? HoldForOutput(CCBridgeClaimInboxBatch(sessionId, NO, nil), sessionId, @"claude-rewake", @"Claude") : @[];
             if (messages.count > 0) {
                 // 不在 stdout 附带 systemMessage：实测 Claude Code 会把它显示成
                 // "Stop hook blocking error from command …"，而且同样排在思考之后。
@@ -857,7 +871,7 @@ static NSDictionary *CallTool(NSString *name, NSDictionary *arguments) {
 
     if ([name isEqualToString:@"check_inbox"]) {
         if (!self) return TextResult(UnknownSelf(), YES);
-        NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(self[@"session"], YES), self[@"session"], @"check-inbox", self[@"provider"]);
+        NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(self[@"session"], YES, nil), self[@"session"], @"check-inbox", self[@"provider"]);
         if (messages.count == 0) return TextResult(L(@"No new messages in the inbox."), NO);
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         // 工具结果折叠时先露出开头，让提醒排在正文前面。Claude 的提醒由通知插件显示。
@@ -904,7 +918,7 @@ static NSDictionary *HandleRequest(NSDictionary *request, NSDictionary **error) 
         if (agyMCP || rootConversation) {
             NSString *provider = CCBridgeFindAgentAncestor(getppid())[@"provider"];
             BOOL antigravity = [provider isEqual:CCBridgeAntigravityProvider] ||
-                ([provider isEqual:CCBridgeAntigravityAppProvider] && [CCBridgeOptions()[@"antigravityApp"] boolValue]);
+                [provider isEqual:CCBridgeAntigravityAppProvider];
             if (agyMCP && !antigravity) return TextResult(L(@"CC Bridge is unavailable for this Antigravity host."), YES);
             if (rootConversation && antigravity) {
                 NSMutableDictionary *withIdentity = [arguments isKindOfClass:NSDictionary.class] ? [arguments mutableCopy] : [NSMutableDictionary dictionary];
@@ -973,14 +987,14 @@ static NSArray<NSDictionary *> *RegisteredProfiles(void) {
 
 static BOOL InstallBridgeForRegisteredProfiles(NSDictionary *options, BOOL registerMcp) {
     __block BOOL succeeded = YES;
-    if ([options[@"antigravityApp"] boolValue]) {
-        NSString *home = [CCPetsHomeDirectory() stringByAppendingPathComponent:@".gemini"];
+    // App 可以独立于 agy CLI 使用。只自动登记已初始化的默认 Gemini 根目录。
+    NSString *home = [CCPetsHomeDirectory() stringByAppendingPathComponent:@".gemini"];
+    if (CCPetsDirectoryExists([home stringByAppendingPathComponent:@"antigravity"]) &&
+        !CCPetsProfileForHome(CCPetsProfileProviderAntigravity, home)) {
         NSString *error = nil;
-        if (!CCPetsProfileForHome(CCPetsProfileProviderAntigravity, home) &&
-            (!CCPetsProfileHomeMatchesProvider(CCPetsProfileProviderAntigravity, home) ||
-                !CCPetsRegisterProfile(CCPetsProfileProviderAntigravity, home, nil, nil, &error))) {
+        if (!CCPetsRegisterProfile(CCPetsProfileProviderAntigravity, home, nil, nil, &error)) {
             CCPetsPrintLine(stderr, error ?: L(@"Open Antigravity App once before enabling its CC Bridge integration."));
-            return NO;
+            succeeded = NO;
         }
     }
     NSArray<NSDictionary *> *profiles = RegisteredProfiles();
@@ -1167,7 +1181,7 @@ static int NameCommand(NSMutableArray<NSString *> *arguments) {
 
 static int InboxCommand(NSMutableArray<NSString *> *arguments) {
     NSDictionary *session = SelfOrFrom(arguments, NSUIntegerMax);
-    NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(session[@"session"], YES), session[@"session"], @"check-inbox", session[@"provider"]);
+    NSArray<NSDictionary *> *messages = HoldForOutput(CCBridgeClaimInboxBatch(session[@"session"], YES, nil), session[@"session"], @"check-inbox", session[@"provider"]);
     NSMutableArray<NSString *> *envelopes = [NSMutableArray array];
     for (NSDictionary *message in messages) {
         [envelopes addObject:CCBridgeFormatEnvelope(message)];
@@ -1204,6 +1218,10 @@ int CCBridgeCommandMain(NSArray<NSString *> *argv) {
     if ([command isEqualToString:@"terminal-title-run"]) return CCPetsRunBridgeTitleRelay(arguments);
     if ([command isEqualToString:@"retry-codex-title"]) return RetryCodexTerminalTitleCommand(arguments);
     @try {
+        if ([command isEqual:@"retry-codex-wake"] && arguments.count == 1) {
+            CCBridgeRetryCodexWake(arguments.firstObject);
+            return 0;
+        }
         if ([command isEqual:@"dispatch-codex"] && arguments.count == 1) {
             CCBridgeDispatchCodexHead(arguments.firstObject);
             return 0;

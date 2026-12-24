@@ -4,7 +4,7 @@
 
 CC Bridge 让本机同时运行的 Claude Code 与 Codex 终端会话互相发现、发消息、唤醒对方，
 体验对齐 Claude Code 原生的跨会话消息（`ListAgents` / `SendMessage`），并且支持
-Claude ↔ Codex、Codex ↔ Codex。Antigravity CLI 也能与本机会话互发消息，启用 Sidecar 的 Antigravity App 支持自动唤醒。
+Claude ↔ Codex、Codex ↔ Codex。Antigravity CLI 也能与本机会话互发消息，Antigravity App 随 CC Bridge 一起启用，支持自动唤醒。
 
 它使用官方公开的扩展点，包括 hooks、MCP、`codex queue` 和 Antigravity App Sidecar。不接入任何内部协议，
 不向终端注入按键，不修改会话记录。
@@ -52,7 +52,6 @@ cc-pets bridge configure --edit-guard=off       # 关闭编辑前预留拦截
 | --- | --- |
 | `--approve` / `--codex-approve` / `--claude-allow` | 免审批的工具。可写分组 `view`（列会话、查预留、读信箱）、`send`（发消息）、`reserve`（预留 / 释放）、`name`（改名），或具体工具名。Codex 写入 `~/.codex/config.toml` 末尾的带标记块，Claude 写入 `~/.claude/settings.json` 的 `permissions.allow`（只增删 `mcp__cc-bridge__*` 条目）；`disable` 移除由 Bridge 添加的审批。若 Codex 中还有用户自定义的服务字段、环境变量或工具授权，保留服务配置并设为 `enabled = false` |
 | `--agy-allow` | 单独设置 Antigravity CLI 的免审批工具，接受同一组分组或工具名。`--agy-allow=` 清空列表。`--approve` 作用于 Codex 和 Claude |
-| `--agy-app=on\|off` | 在默认 Gemini 根目录启用 Antigravity App Sidecar，默认关闭 |
 | `--tab-title=on\|off` | 在 CLI 终端标签标题末尾追加 Bridge 昵称，默认关闭 |
 | `--wake=on\|off` | 自动唤醒空闲的 Claude Code、支持唤醒的 Codex 和启用了 Sidecar 的 Antigravity App 会话，默认开。关闭后消息只进信箱，等对方下次收到你的输入时带入，可省 token |
 | `--edit-guard=on\|off` | 编辑他人预留的文件时暂停一次，默认开 |
@@ -148,18 +147,16 @@ CC Pets 在根目录下使用 `config/hooks.json` 配置 CLI Hooks，在 `config
 
 ### Antigravity App
 
-运行下面的命令以启用 App 的 Sidecar。
-
-```bash
-cc-pets bridge enable --agy-app=on
-```
+Antigravity App 和 CLI 共用 CC Bridge 总开关。先打开一次 App，初始化默认的 `~/.gemini/antigravity` 目录。
+开启 CC Bridge 时会自动配置 Sidecar 和 MCP。若之后才安装 App，运行 `cc-pets bridge refresh` 即可补装。
+旧版的 `antigravityApp` 设置不再生效。自动唤醒仍由 `--wake` 控制。
 
 重启 App 加载 Sidecar 和 Bridge MCP。在每个希望收信的对话中启动一轮，然后用 `cc-pets bridge status`
 或在另一个会话中调用 `list_agents` 找到它的 Bridge 名称。保持 App 运行，Sidecar 才能唤醒对话。
 开启自动唤醒后，Sidecar 通过 `agentapi` 把队首摘要显示在原对话里。Hook 通过 `systemMessage` 注入对应的队友正文和回信地址。
 
-Sidecar 使用 App 默认的 `~/.gemini` 根目录。`cc-pets bridge configure --agy-app=off` 会移除 CC Pets 管理的
-Sidecar 和对应的 App 设置。[Google Sidecars 文档](https://antigravity.google/docs/sidecars#agentapi)
+关闭 CC Bridge 时，CC Pets 会移除自己管理的 Sidecar。如果配置中还有其他字段，则保留配置并停用该 Sidecar。
+自定义 CLI 根目录不安装 App Sidecar。[Google Sidecars 文档](https://antigravity.google/docs/sidecars#agentapi)
 
 ### 当前会话身份
 
@@ -178,7 +175,9 @@ Codex 的多个会话可以共用一个 app-server PID；MCP 未继承会话 ID 
 ### 会话名
 
 默认名字是 `<账号名>.<项目目录名>.<动物>`，例如 `claude.my-app.otter`、`claude-x.my-app.panda`。账号名取多账号页里的名称
-（默认账号就是 `claude` / `codex`），动物从 100 个萌系动物里挑，同账号同项目的在线会话不会重名。总长度不超过 40 个字符，
+（默认账号为 `claude`、`codex` 或 `gemini`）。本机所有在线会话跨账号、项目和客户端共用 100 个动物昵称，
+用完后才加数字。升级前已重名的会话在下次登记时处理，先上线的保留昵称，后上线的改用空闲昵称，ref 不变。
+自定义名称保持原样。总长度不超过 40 个字符，
 项目目录名过长时会截断。同一目录开多个终端时，
 可以给它们起好记的名字：
 
@@ -278,7 +277,7 @@ Bridge 优先验证当前进程提供的 `CODEX_THREAD_ID` / `CLAUDE_CODE_SESSIO
 
 | 目标 | 对方空闲 | 对方忙碌 | 对方已退出 |
 | --- | --- | --- | --- |
-| Codex | 通过 `codex queue` 立即唤醒 | 排在当前回合之后处理 | 不投递，回执为 undeliverable |
+| Codex | 通过 `codex queue` 立即唤醒 | 先入信箱，回合结束后仅在仍有未读消息时唤醒 | 不投递，回执为 undeliverable |
 | Claude Code | 后台 watcher 通过 `asyncRewake` 唤醒 | 注入当前回合 | 不投递，回执为 undeliverable |
 | Antigravity CLI（`agy`） | 等下一次模型调用 | 后续模型调用时带入 | 不投递，回执为 undeliverable |
 | 已启用 Sidecar 的 Antigravity App | 在原对话中开始新一轮 | 等待对话空闲或后续模型调用 | App 离线后无法投递 |
@@ -296,7 +295,8 @@ Claude Code 的 watcher 在会话启动和每轮结束时挂上，新挂上的�
 四端的收件提醒都形如 `● cc-bridge · piglet · 新消息提醒：测试一下`。宠物名使用英文，自定义名和摘要保留原文；消息 ID 仅用于内部投递。
 
 - 积压多条时，Codex 和 Claude 在同一轮里按入箱顺序收到全部正文，共用一份说明。单批约 8 KB，超出的留到下一批。
-- Codex 同时只排一条提醒，触发时由 `UserPromptSubmit` 带入正文，其余消息各显示一行 `↳ Hook · ● cc-bridge · …`，这几行不进模型上下文。消息已经随用户输入或 `check_inbox` 读走时，迟到的提醒会被停掉，只显示 `Hook stopped`，不调用模型。
+- Codex 忙碌时可以用 `check_inbox` 主动读信。如果已全部读完，`Stop` 不会再唤醒会话。仍有未读时，Bridge 为该会话合并排一条提醒。为防止回合中断后漏掉 `Stop`，忙碌状态和队首未读消息都持续至少 5 分钟时，Bridge 会尝试排队唤醒。
+- 提醒到达后，`UserPromptSubmit` 带入正文，其余消息各显示一行 `↳ Hook · ● cc-bridge · …`，这些提示不进模型上下文。如果提醒已经排队，正文又被用户输入或 `check_inbox` 提前读走，迟到的空提醒仍可能显示 `Hook stopped`，不会调用模型。
 - agy App 每次只提醒队首，由 `PreInvocation` 注入一条正文。相同摘要也按入箱顺序交付。
 - Claude 的每条消息各显示一行摘要：Claude Code 2.1.314 及以上版本的终端 Mod 在 hook 下方显示摘要。Bridge 为已登记的 Claude 账号安装本地插件 `cc-bridge-notices@cc-pets-local`。agy CLI 在下一次 `PreInvocation` 时取一条。
 - 已有正文时直接处理。缺少正文时，用 `check_inbox()` 补取积压的消息。决定回信时，使用 `send_message` 将回信正文发给信封指定的来源地址。

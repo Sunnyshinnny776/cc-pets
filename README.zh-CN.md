@@ -529,7 +529,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
 ## CC Bridge
 
 [CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code、Codex 和 Antigravity CLI 会话互发消息并预留文件。
-原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 启用 Sidecar 后支持自动唤醒。
+原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 跟随 CC Bridge 总开关，首次打开过 App 后，开启 Bridge 会自动配置 Sidecar。
 身份识别优先验证会话 ID；按 PID 回退时只接受唯一在线会话，共享宿主下身份不明确会拒绝操作。
 Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送消息和附件，回复会回到原线程。
 多个 Codex 会话共用 app-server PID 时，Agent 在每次 MCP 调用中传入 Bridge hook 提供的当前 `session_id`。
@@ -939,12 +939,15 @@ PetDex 官方 CLI（`npx petdex install <slug>`）会把素材放在 `~/.petdex/
 - 已安装的终端扩展仅监听 `127.0.0.1`，并验证本地请求身份；实例元数据与本地访问令牌保存在 `~/Library/Application Support/CC Pets/ide-instances/`，权限仅限本人。扩展安装经确认后写入所选 IDE 的插件或扩展目录；通过脚本跳转终端需要 macOS Automation 权限。
 - Codex 额度通过本机 Codex CLI 启动的官方 App Server 读取，沿用 Codex CLI 自身的登录状态；Codex Token 从本机已登记 Home 的会话记录及 SQLite 数据读取（默认 Home 可用 `CC_PETS_CODEX_HOME` 覆盖）。
 - Claude 额度只从 Claude Code 传给本机 status line 的 `rate_limits` 字段读取。
+- Antigravity Token 从本机 CLI 和 App 的会话转录读取；订阅额度通过运行本机已安装的 `agy` 读取（`agy -p /usage --output-format json`），沿用其自身的登录状态。
 - 为区分 API 账号和订阅账号，CC Pets 会读取各已登记 Home 中的认证配置（Claude 的 `settings.json`；Codex 的 `auth.json` 和 `config.toml`），并可能在本机运行该 Home 的 `claude auth status` / `codex login status`。只在内存中保留识别出的模式，不保存密钥、邮箱或命令输出。
 - 诊断页修复前，会把受影响的配置文件和脚本备份到 `~/Library/Application Support/CC Pets/diagnostic-backups/`（仅本人可读），备份只保存在本机。
 - Agent Hooks 向当前用户的临时目录写入脱敏状态事件和额度缓存；事件可包含工作目录、Home 和转录路径，用于会话标签与生命周期跟踪，不包含转录正文。
 - 额度历史默认关闭；启用后只在本机保留最近 7 天的剩余比例快照。
 - 状态卡显示会话标签、状态及脱敏工具类别，悬停提示可显示完整会话名和工作目录；Agent 通知显示 Provider 和脱敏状态，不显示会话正文。
 - 项目不包含遥测服务，默认不上传会话内容、额度、凭据或使用统计。启用 Slack 适配器后，发给 Slack agent 的消息正文和发送方的 Bridge 名字、ref 会发布到配置的频道。跨机附件也会上传到该频道，频道成员可见。电脑对端还会在该频道交换在线会话名单（名称、路由标识、Agent 类型及忙闲状态）。
+- 在「远程连接」保存的 Slack Token 存放在 macOS 钥匙串中，`~/.cc-pets/bridge-remote.json` 只保留对应引用以及频道和电脑配置。
+- 打开「发现宠物」或使用 `cc-pets pet` 搜索、安装素材时，会向 `petdex.dev` 和 `assets.petdex.dev` 请求宠物清单、预览图和素材。请求会带上 CC Pets 版本号，不携带账号或使用数据。清单和预览图缓存在 `~/.cc-pets/cache/`。
 - 桌宠启动时及 CLI 再次唤起桌宠时会向 npm Registry 查询最新版本号（同一次运行内最多每 10 分钟一次）；仅在有新版本时再读取该版本 tag 中已提交的 Release Note，依次尝试 raw.githubusercontent.com、jsDelivr，最后回退到 GitHub Release API。请求不携带任何账号或使用数据。
 - 右键“退出桌宠”或执行 `cc-pets uninstall` 后，不会继续运行后台守护进程。
 - [CC Bridge](./CC_BRIDGE.zh-CN.md) 默认关闭；开启后，会话之间的消息正文会保存在当前用户的临时目录

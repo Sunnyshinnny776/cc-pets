@@ -337,8 +337,10 @@ static void VerifyByteMochi(PetView *view, NSString *path) {
         assert(!view.activeClip && !view.microActive && view.microCountdown > 0);
     }
     assert([view.gestureCache objectForKey:@"blush"]);
-    [view purgeFrameCaches];
+    [view handleAgentEvent:@"UserPromptSubmit" tool:nil failed:NO];
+    assert(view.agentActive && view.rowIndex == 8);
     assert(![view.gestureCache objectForKey:@"blush"]);
+    [view resetAgentToIdle];
     for (NSString *name in @[@"sleep", @"wake"]) {
         if ([name isEqual:@"sleep"]) [view.gestureCache setObject:@[] forKey:@"old"];
         assert([view playClip:name]);
@@ -480,6 +482,27 @@ static void VerifyLoopReuse(NSImage *sheet, NSString *path) {
     puts("480 work frames reused under forced eviction, release and size limits passed");
 }
 
+// A 3x 8x9 sheet used to fall just outside the frame store's pixel budget.
+static void VerifyLargeFrameStore(NSString *directory) {
+    NSString *path = [directory stringByAppendingPathComponent:@"large.png"];
+    @autoreleasepool {
+        NSBitmapImageRep *sheet = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:4608 pixelsHigh:5616 bitsPerSample:8 samplesPerPixel:1 hasAlpha:NO isPlanar:NO
+            colorSpaceName:NSDeviceWhiteColorSpace bytesPerRow:0 bitsPerPixel:0];
+        // 36 dpi makes the point dimensions exceed the limit even after the budget increase.
+        sheet.size = NSMakeSize(sheet.pixelsWide * 2, sheet.pixelsHigh * 2);
+        memset(sheet.bitmapData, 0, sheet.bytesPerRow * sheet.pixelsHigh);
+        NSData *png = [sheet representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        assert([png writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL]);
+    }
+    assert(PreparePetFrames(path, 9));
+    NSImage *image = LoadPetPlaybackImage(path, NSMakeSize(280, 300), 9);
+    assert(PetHasFrameStore(image));
+    CGImageRef last = CopyPetFrame(image, 9, 8, 7);
+    assert(last && CGImageGetWidth(last) == 576 && CGImageGetHeight(last) == 624);
+    CGImageRelease(last);
+}
+
 // Verify native pixel parity and stable stationary regions after scaling and edge filtering.
 static void VerifyFrameStore(NSString *path) {
     assert(PreparePetFrames(path, 9));
@@ -601,6 +624,7 @@ int main(int argc, const char **argv) {
         assert(![CCPetsPetEnhancement loadForSprite:path rowCount:9]);
         VerifyByteMochi(view, @(argv[1]));
         VerifyFrameStore(@(argv[1]));
+        VerifyLargeFrameStore(directory);
         puts("PetView enhanced idle, action, switch, fallback and built-in ByteMochi checks passed");
     }
     return 0;
