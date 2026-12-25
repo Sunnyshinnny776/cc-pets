@@ -50,6 +50,8 @@ static const CGFloat PetUpdateBadgeSize = 24.0;
 // 文件事件不可用时走原维护时钟，正常情况下每 30 秒重新核对一次。
 static const NSTimeInterval StateReconcileInterval = 30.0;
 static const NSTimeInterval BridgeRecentWindow = 30 * 60;
+// 有信使时，消息在信箱里停留超过这么久才算积压。
+static const NSTimeInterval BridgePendingGrace = 3;
 static const NSUInteger BridgeMenuDeliveryLimit = 5;
 static const unsigned long long UpdateLogSizeLimit = 1024 * 1024;
 static NSString *const CCPetsRepositorySlug = @"Sunnyshinnny776/cc-pets";
@@ -292,7 +294,8 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 
 // 跨会话消息的小信使。
 @interface AppDelegate (Courier)
-- (void)deliverMessengerLetters:(NSArray<NSDictionary *> *)deliveries;
+- (BOOL)courierAvailable;
+- (void)deliverMessengerLetters:(NSArray<NSDictionary *> *)deliveries landed:(dispatch_block_t)landed;
 - (void)toggleBridgeCourier:(NSButton *)sender;
 @end
 

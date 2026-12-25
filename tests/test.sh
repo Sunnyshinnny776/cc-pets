@@ -325,8 +325,8 @@ print "应用内自动更新配置与独立重启测试通过"
 
 grep -q 'spriteVersionNumber' "${PET_SOURCES[@]}"
 grep -q 'return version == 2 ? 11 : 9' "${PET_SOURCES[@]}"
-grep -q 'self.sheet.size.height / self.spriteRowCount' "${PET_SOURCES[@]}"
-if grep -q 'self.sheet.size.height / 9.0' "${PET_SOURCES[@]}"; then
+grep -q 'sheet.size.height / rows' "${PET_SOURCES[@]}"
+if grep -q 'sheet.size.height / 9.0' "${PET_SOURCES[@]}"; then
   print -u2 "精灵图仍固定按 9 行切分"
   exit 1
 fi

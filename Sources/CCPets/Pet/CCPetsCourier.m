@@ -1,5 +1,8 @@
 #import "CCPetsCourier.h"
 #import "PetView.h"
+#import "CCPetsFrameStore.h"
+#import "CCPetsPetEnhancement.h"
+#import "CCPetsPetSize.h"
 #import <QuartzCore/QuartzCore.h>
 
 // 只抛一封时的一趟，单位秒：跑到位、抬手、信出手、起步离场、跑出画面。
@@ -12,8 +15,6 @@ static const NSTimeInterval CourierVolley = 0.35;
 static const NSTimeInterval CourierSpacing = 0.4;
 // 再多就看不清了，准确数量由角标表示。手里最多看得出叠了三封。
 enum { CourierLetterLimit = 20, CourierStackLimit = 3 };
-// 对话往往隔几分钟才来下一条，帧留这么久再释放，免得每趟都重新解码和缩放。
-static const NSTimeInterval CourierFrameLifetime = 600;
 static const CGFloat CourierScale = 0.42;
 // 起跑点和停步点离桌宠中线的距离（桌宠宽度的倍数）。
 static const CGFloat CourierStart = 1.7, CourierStop = 0.1;
@@ -117,6 +118,7 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
     // 可能略晚于创建时刻，给前一只让出位置。
     NSTimeInterval started, exit;
     CCPetsCourierTarget target;
+    NSMutableArray<dispatch_block_t> *onLanded;
 }
 @end
 @implementation CCPetsCourierRun
@@ -215,60 +217,127 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
         ], started, end);
     }
 }
+- (void)reportLanding {
+    NSArray<dispatch_block_t> *blocks = onLanded;
+    onLanded = nil;
+    for (dispatch_block_t block in blocks) block();
+}
 - (void)close {
     [panel.parentWindow removeChildWindow:panel];
     [panel orderOut:nil];
+    [self reportLanding];
 }
 @end
 
 @implementation CCPetsCourier {
     __weak PetView *_petView;
     NSMutableArray<CCPetsCourierRun *> *_runs;
-    // 小尺寸的跑步和挥手帧。换宠物、方向、尺寸或倍率后作废。
-    NSArray *_running, *_wave;
-    NSInteger _framesRow;
-    __weak NSImage *_framesSheet;
+    NSString *_spritePath;
+    // 内置宠物的小尺寸帧，键是图集行号：1 朝右跑、2 朝左跑、3 挥手。和当前宠物无关，
+    // 只有桌宠大小或屏幕倍率变了才重新生成。
+    NSDictionary<NSNumber *, NSArray *> *_frames;
     NSSize _framesSize;
     CGFloat _framesScale;
-    NSTimeInterval _framesUsedAt;
+    // 每次释放加一，让还在后台生成的旧帧作废。
+    NSUInteger _framesGeneration;
+    BOOL _loading;
+    // 帧还没生成好时先记着，好了马上出发。
+    NSUInteger _waitingLetters;
+    CCPetsCourierTarget _waitingTarget;
+    NSMutableArray<dispatch_block_t> *_waitingLanded;
 }
-- (instancetype)initWithPetView:(PetView *)petView {
+- (instancetype)initWithPetView:(PetView *)petView spritePath:(NSString *)path {
     if ((self = [super init])) {
         _petView = petView;
+        _spritePath = [path copy];
         _runs = [NSMutableArray array];
-        _frameLifetime = CourierFrameLifetime;
+        _waitingLanded = [NSMutableArray array];
     }
     return self;
 }
 - (void)dealloc { [self cancel]; }
 - (void)cancel {
-    for (CCPetsCourierRun *run in _runs) [run close];
+    // 先清空再收：close 会回调外面，期间可能又派新的。
+    NSArray<CCPetsCourierRun *> *runs = [_runs copy];
+    NSArray<dispatch_block_t> *waiting = [_waitingLanded copy];
     [_runs removeAllObjects];
-    [self releaseFrames];
+    [_waitingLanded removeAllObjects];
+    _waitingLetters = 0;
+    _waitingTarget = nil;
+    for (CCPetsCourierRun *run in runs) [run close];
+    for (dispatch_block_t block in waiting) block();
 }
-- (void)releaseFrames { _running = _wave = nil; }
-- (NSArray *)cachedFrames { return [_running ?: @[] arrayByAddingObjectsFromArray:_wave ?: @[]]; }
-- (BOOL)loadFramesForRow:(NSInteger)row size:(NSSize)size {
+- (void)releaseFrames {
+    _frames = nil;
+    _framesGeneration++;
+}
+- (NSArray *)cachedFrames {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSNumber *row in @[@1, @2, @3]) [all addObjectsFromArray:_frames[row] ?: @[]];
+    return all;
+}
+- (NSSize)courierSize {
+    NSSize pet = [self petFrame].size;
+    return NSMakeSize(ceil(pet.width * CourierScale), ceil(pet.height * CourierScale));
+}
+- (BOOL)framesReady {
+    return _frames && NSEqualSizes(_framesSize, [self courierSize]) &&
+        _framesScale == _petView.window.backingScaleFactor;
+}
+static NSDictionary<NSNumber *, NSArray *> *LoadCourierFrames(NSString *path, NSSize size, CGFloat scale) {
+    const NSInteger rows = 9;
+    // 先备好逐帧文件，免得为了二十张小图解码整张图集。原图用完即释放。
+    PreparePetFrames(path, rows);
+    NSImage *sheet = LoadPetPlaybackImage(path, CCPetsPetDecodeCellSize(), rows);
+    if (!sheet) return nil;
+    CCPetsPetEnhancement *enhancement = [CCPetsPetEnhancement loadForSprite:path rowCount:rows];
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSNumber *row in @[@1, @2, @3]) {
+        NSMutableArray *frames = [NSMutableArray array];
+        for (NSInteger frame = 0; frame < (row.integerValue == 3 ? 4 : 8); frame++) {
+            @autoreleasepool {
+                id image = RenderPetCell(sheet, rows, enhancement, row.integerValue, frame, size, scale);
+                if (!image) return nil;
+                [frames addObject:image];
+            }
+        }
+        result[row] = frames;
+    }
+    return result;
+}
+- (void)loadFrames {
+    if (_loading) return;
+    _loading = YES;
+    NSString *path = _spritePath;
+    NSSize size = [self courierSize];
     CGFloat scale = _petView.window.backingScaleFactor;
-    if (_running.count && _wave.count && _framesRow == row && _framesSheet == _petView.sheet &&
-        NSEqualSizes(_framesSize, size) && _framesScale == scale) return YES;
-    _running = [_petView framesForRow:row count:8 pointSize:size];
-    _wave = [_petView framesForRow:3 count:4 pointSize:size];
-    _framesRow = row;
-    _framesSheet = _petView.sheet;
-    _framesSize = size;
-    _framesScale = scale;
-    return _running.count && _wave.count;
-}
-// 每趟结束时安排一次检查，期间又跑过就由后面那次检查释放。
-- (void)releaseFramesWhenUnused {
-    _framesUsedAt = CACurrentMediaTime();
+    NSUInteger generation = _framesGeneration;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_frameLifetime * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CCPetsCourier *owner = weakSelf;
-        if (!owner || owner->_runs.count) return;
-        if (CACurrentMediaTime() - owner->_framesUsedAt >= owner->_frameLifetime - 0.01) [owner releaseFrames];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *frames;
+        @autoreleasepool { frames = LoadCourierFrames(path, size, scale); }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf finishLoading:frames size:size scale:scale generation:generation];
+        });
     });
+}
+- (void)finishLoading:(NSDictionary *)frames size:(NSSize)size scale:(CGFloat)scale generation:(NSUInteger)generation {
+    _loading = NO;
+    if (generation == _framesGeneration) {
+        _frames = frames;
+        _framesSize = size;
+        _framesScale = scale;
+    }
+    NSUInteger letters = _waitingLetters;
+    CCPetsCourierTarget target = _waitingTarget;
+    NSArray<dispatch_block_t> *waiting = [_waitingLanded copy];
+    _waitingLetters = 0;
+    _waitingTarget = nil;
+    [_waitingLanded removeAllObjects];
+    dispatch_block_t landed = ^{ for (dispatch_block_t block in waiting) block(); };
+    // 素材读不出来就放弃这一趟，不反复重试；期间改过大小会按新尺寸再生成一次。
+    if (frames && letters) [self deliverLetters:letters target:target landed:landed];
+    else landed();
 }
 - (NSArray<NSPanel *> *)panels {
     NSMutableArray *panels = [NSMutableArray array];
@@ -289,19 +358,30 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
 - (NSRect)petFrame {
     return [_petView.window convertRectToScreen:[_petView convertRect:_petView.bounds toView:nil]];
 }
-- (BOOL)deliverLetters:(NSUInteger)count target:(CCPetsCourierTarget)target {
-    if (!count || _petView.animationSuspended || _petView.reduceMotion || !_petView.window.visible) return NO;
+- (BOOL)deliverLetters:(NSUInteger)count target:(CCPetsCourierTarget)target landed:(dispatch_block_t)landed {
+    landed = landed ?: ^{};
+    if (!count || _petView.animationSuspended || _petView.reduceMotion || !_petView.window.visible) {
+        landed();
+        return NO;
+    }
     CCPetsCourierRun *run = _runs.lastObject;
     if (run && CACurrentMediaTime() - run->started < CourierRaise) {
         run->target = target;
         [run addLetters:count];
+    } else if (![self framesReady]) {
+        _waitingLetters += count;
+        _waitingTarget = target;
+        [_waitingLanded addObject:landed];
+        [self loadFrames];
+        return YES;
     } else {
         run = [self runWithTarget:target];
-        if (!run) return NO;
         [_runs addObject:run];
         [run addLetters:count];
         [self retargetRunWhenRaised:run];
+        [self reportRunWhenLanded:run];
     }
+    [run->onLanded addObject:landed];
     [self closeRunWhenDone:run];
     return YES;
 }
@@ -318,6 +398,13 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
         [raised retargetToScreenPoint:[owner landingForTarget:raised->target]];
     });
 }
+- (void)reportRunWhenLanded:(CCPetsCourierRun *)run {
+    __weak CCPetsCourierRun *weakRun = run;
+    NSTimeInterval left = run->started + CourierToss + CourierFlight - CACurrentMediaTime();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakRun reportLanding];
+    });
+}
 - (void)closeRunWhenDone:(CCPetsCourierRun *)run {
     __weak typeof(self) weakSelf = self;
     __weak CCPetsCourierRun *weakRun = run;
@@ -331,7 +418,6 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
         if (![owner->_runs containsObject:done]) return;
         [done close];
         [owner->_runs removeObject:done];
-        [owner releaseFramesWhenUnused];
     });
 }
 - (CCPetsCourierRun *)runWithTarget:(CCPetsCourierTarget)target {
@@ -342,18 +428,18 @@ static CALayer *LetterLayer(CGFloat width, CGFloat scale) {
     // 从更宽敞的一侧进场，从另一侧离场。side 是起跑方向：-1 在左，1 在右。
     CGFloat leftRoom = middle - NSMinX(visible), rightRoom = NSMaxX(visible) - middle;
     CGFloat side = leftRoom >= rightRoom ? -1 : 1;
-    NSSize size = NSMakeSize(ceil(width * CourierScale), ceil(NSHeight(pet) * CourierScale));
-    if (![self loadFramesForRow:side < 0 ? 1 : 2 size:size]) return nil;
+    NSSize size = _framesSize;
 
     CCPetsCourierRun *run = [CCPetsCourierRun new], *last = _runs.lastObject;
-    run->running = _running;
-    run->wave = _wave;
+    run->running = _frames[side < 0 ? @1 : @2];
+    run->wave = _frames[@3];
     run->side = side;
     run->size = size;
     run->scale = parent.backingScaleFactor ?: 1;
     run->arc = NSHeight(pet) * 0.22;
     run->target = target;
     run->letters = [NSMutableArray array];
+    run->onLanded = [NSMutableArray array];
 
     // 先全部用屏幕坐标算，最后减去窗口原点。跑道比桌宠脚底略低，读起来就是跑在它前面。
     CGFloat reach = MAX(width * 0.8, MIN(width * CourierStart, MAX(leftRoom, rightRoom) - size.width / 2));

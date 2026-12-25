@@ -520,6 +520,7 @@
     // 启动前的消息不算"未读"：角标只提示桌宠运行期间新发生的跨会话往来。通知同理。
     self.bridgeSeenAt = NSDate.date.timeIntervalSince1970;
     self.bridgeNotifiedAt = self.bridgeSeenAt;
+    self.bridgeLandedAt = self.bridgeSeenAt;
     [self refreshBridgeState:nil];
     // 这里刻意不使用 occlusionState / NSWindowDidChangeOcclusionStateNotification：
     // 桌宠是置顶的（NSFloatingWindowLevel + FullScreenAuxiliary），全屏应用也压不住它，

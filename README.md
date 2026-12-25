@@ -420,9 +420,10 @@ menu bar status icon follows Settings → Show In independently of this window.
 
 ### Message courier
 
-With CC Bridge on, a mini pet runs in when a cross-session message arrives and tosses a letter to the round icon
+With CC Bridge on, a mini ByteMochi runs in when a cross-session message arrives and tosses a letter to the round icon
 on the status card, where the unread count and terminal links live. When the card is hidden, your pet gets the
 letter.
+The unread badge lights up when the first letter lands.
 Messages that arrive before the toss share one courier, one letter each, up to 20. Later ones get another courier.
 
 It is on by default and can be turned off under **Bridge → Bridge Settings → Pet alerts → Courier animation**. It does not appear with Reduce Motion on.

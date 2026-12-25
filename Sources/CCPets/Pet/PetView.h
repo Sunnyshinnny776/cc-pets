@@ -46,9 +46,12 @@
 - (void)handleAgentEvent:(NSString *)event tool:(NSString *)tool failed:(BOOL)failed;
 - (void)resetAgentToIdle;
 - (void)playRow:(NSInteger)row throughFrame:(NSInteger)last oneShot:(BOOL)oneShot;
-// 指定尺寸的一段帧，供小信使使用。不进入本视图的缓存，由调用方持有。
-- (NSArray *)framesForRow:(NSInteger)row count:(NSInteger)count pointSize:(NSSize)pointSize;
 @end
+
+@class CCPetsPetEnhancement;
+// 把图集里的一格画成指定大小的 CGImage，桌宠和小信使共用。不依赖视图，可以在后台线程调用。
+id RenderPetCell(NSImage *sheet, NSInteger rows, CCPetsPetEnhancement *enhancement, NSInteger row, NSInteger frame,
+    NSSize pointSize, CGFloat scale);
 
 // 右键菜单（现建）与菜单收起后的收尾，实现在 PetView+Menu.m。桌宠右键和菜单栏图标右键共用。
 @interface PetView (Menu)

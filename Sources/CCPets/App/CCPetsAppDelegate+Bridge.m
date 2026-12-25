@@ -336,7 +336,12 @@ static void BridgeChanged(ConstFSEventStreamRef stream, void *context, size_t co
     for (NSDictionary *delivery in fresh) {
         self.bridgeNotifiedAt = MAX(self.bridgeNotifiedAt, [delivery[@"at"] doubleValue]);
     }
-    [self deliverMessengerLetters:fresh];
+    NSTimeInterval newest = self.bridgeNotifiedAt;
+    __weak typeof(self) weakSelf = self;
+    [self deliverMessengerLetters:fresh landed:^{
+        weakSelf.bridgeLandedAt = MAX(weakSelf.bridgeLandedAt, newest);
+        [weakSelf refreshBridgeBadge];
+    }];
     if (![NSUserDefaults.standardUserDefaults boolForKey:BridgeNotificationKey]) return;
     NSDictionary *latest = fresh.firstObject;
     NSString *body = fresh.count == 1
@@ -356,10 +361,23 @@ static void BridgeChanged(ConstFSEventStreamRef stream, void *context, size_t co
     }
     NSUInteger unseen = 0;
     for (NSDictionary *delivery in self.bridgeRecentDeliveries) {
-        if ([delivery[@"at"] doubleValue] > self.bridgeSeenAt) unseen++;
+        NSTimeInterval at = [delivery[@"at"] doubleValue];
+        if (at > self.bridgeSeenAt && at <= self.bridgeLandedAt) unseen++;
     }
     NSUInteger waiting = 0;
     for (NSNumber *count in self.bridgePendingCounts.allValues) waiting += count.unsignedIntegerValue;
+    // 正常投递也会在信箱里停一下。有信使时先等几秒，真卡住了再亮橙色，不抢在信使前面。
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    if (!waiting) self.bridgePendingSince = 0;
+    else if (!self.bridgePendingSince) self.bridgePendingSince = uptime;
+    NSTimeInterval grace = self.bridgePendingSince + BridgePendingGrace - uptime;
+    if (waiting && grace > 0 && [self courierAvailable]) {
+        waiting = 0;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(grace * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf refreshBridgeBadge];
+        });
+    }
     badge.fillColor = waiting > 0
         ? [NSColor colorWithRed:0.92 green:0.58 blue:0.12 alpha:1]
         : [NSColor colorWithRed:0.20 green:0.47 blue:0.90 alpha:1];
