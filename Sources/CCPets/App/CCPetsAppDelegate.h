@@ -8,6 +8,7 @@
 
 @class CCPetsStatusItemController;
 @class CCPetsBridgeMonitor, CCPetsClientMonitor;
+@class CCPetsCourier;
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property NSPanel *panel;
@@ -121,6 +122,8 @@
 @property NSArray<NSDictionary *> *cachedPetOptions;
 @property NSDate *cachedPetOptionsStamp;
 @property PetView *petView;
+// 跨会话消息的小信使，第一次送信时才创建。
+@property CCPetsCourier *courier;
 @property CCPetsUsageMonitor *usageMonitor;
 @property unsigned long long agentEventOffset;
 @property NSMutableData *agentEventPartialLine;

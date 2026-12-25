@@ -728,6 +728,18 @@ cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
 "${IMAGE_LOADER_TMP}/pet-enhancement-test" \
   "${PROJECT_DIR}/.build/release/BundledPets/ByteMochi/spritesheet.webp" "${IMAGE_LOADER_TMP}"
 
+# 小信使：抬手前合并、抬手后加派、信的数量上限、窗口按需创建和释放。
+cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \
+  "${PET_INCLUDE_FLAGS[@]}" -framework Cocoa -framework QuartzCore -framework ImageIO \
+  "${PET_SRC[CCPetsImageLoader.m]:?}" "${PET_SRC[CCPetsFrameStore.m]:?}" -lcompression \
+  "${PET_SRC[CCPetsPetEnhancement.m]:?}" "${PET_SRC[PetView.m]:?}" \
+  "${PET_SRC[CCPetsIdleLayers.m]:?}" "${PET_SRC[CCPetsPetSize.m]:?}" \
+  "${PET_SRC[CCPetsCourier.m]:?}" \
+  "${PET_SRC[PetView+MicroBehavior.m]:?}" "${PROJECT_DIR}/tests/courier-harness.m" \
+  -o "${IMAGE_LOADER_TMP}/courier-test"
+"${IMAGE_LOADER_TMP}/courier-test" "${BUILTIN_PET_SRC}/spritesheet.webp"
+print "小信使测试通过"
+
 # 在线宠物目录：精灵图行数、固定位置的页码、热门榜解析（含缓存读回）与默认排序、安装量文案。
 PET_CATALOG_TMP="$(mktemp -d /tmp/cc-pets-pet-catalog-test.XXXXXX)"
 cc_pets_compile -fobjc-arc -mmacosx-version-min=13.0 \

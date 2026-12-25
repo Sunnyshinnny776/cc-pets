@@ -46,6 +46,8 @@
 - (void)handleAgentEvent:(NSString *)event tool:(NSString *)tool failed:(BOOL)failed;
 - (void)resetAgentToIdle;
 - (void)playRow:(NSInteger)row throughFrame:(NSInteger)last oneShot:(BOOL)oneShot;
+// 指定尺寸的一段帧，供小信使使用。不进入本视图的缓存，由调用方持有。
+- (NSArray *)framesForRow:(NSInteger)row count:(NSInteger)count pointSize:(NSSize)pointSize;
 @end
 
 // 右键菜单（现建）与菜单收起后的收尾，实现在 PetView+Menu.m。桌宠右键和菜单栏图标右键共用。

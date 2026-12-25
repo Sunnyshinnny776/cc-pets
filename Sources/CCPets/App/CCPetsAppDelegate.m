@@ -228,6 +228,7 @@
         PetInteractionHeartThresholdKey: @3,
         PetInteractionAnnoyedThresholdKey: @10,
         PetInteractionIntervalKey: @1.2,
+        PetMessengerEnabledKey: @YES,
         BridgeBadgeEnabledKey: @YES,
         BridgeNotificationKey: @NO
     }];
@@ -552,6 +553,7 @@
 }
 - (void)screensDidSleep:(NSNotification *)notification {
     [self.petView setAnimationSuspended:YES];
+    [self.courier cancel];
 }
 - (void)screensDidWake:(NSNotification *)notification {
     // 「仅菜单栏」时宠物藏着，醒来也别恢复逐帧动画。

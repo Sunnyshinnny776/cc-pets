@@ -754,9 +754,21 @@ static double BreathRange(double low, double high) {
     }
     return image;
 }
+- (NSArray *)framesForRow:(NSInteger)row count:(NSInteger)count pointSize:(NSSize)pointSize {
+    if (!self.sheet || row < 0 || row >= self.spriteRowCount) return @[];
+    NSMutableArray *frames = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger frame = 0; frame < MIN(count, 8); frame++) {
+        @autoreleasepool {
+            id image = [self renderCellForRow:row frame:frame pointSize:pointSize];
+            if (image) [frames addObject:image];
+        }
+    }
+    return frames;
+}
 - (id)renderCellForRow:(NSInteger)row frame:(NSInteger)frame {
-    NSRect target = NSInsetRect(self.bounds, 2, 0);
-    NSSize pointSize = target.size;
+    return [self renderCellForRow:row frame:frame pointSize:NSInsetRect(self.bounds, 2, 0).size];
+}
+- (id)renderCellForRow:(NSInteger)row frame:(NSInteger)frame pointSize:(NSSize)pointSize {
     if (pointSize.width <= 0 || pointSize.height <= 0) return nil;
     CGFloat scale = self.spriteScale;
     NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);

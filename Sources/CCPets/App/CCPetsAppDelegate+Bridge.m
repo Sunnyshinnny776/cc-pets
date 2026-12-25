@@ -336,6 +336,7 @@ static void BridgeChanged(ConstFSEventStreamRef stream, void *context, size_t co
     for (NSDictionary *delivery in fresh) {
         self.bridgeNotifiedAt = MAX(self.bridgeNotifiedAt, [delivery[@"at"] doubleValue]);
     }
+    [self deliverMessengerLetters:fresh];
     if (![NSUserDefaults.standardUserDefaults boolForKey:BridgeNotificationKey]) return;
     NSDictionary *latest = fresh.firstObject;
     NSString *body = fresh.count == 1

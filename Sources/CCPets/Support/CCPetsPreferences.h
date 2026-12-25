@@ -15,6 +15,8 @@ extern NSString *const PetInteractionEnabledKey;
 extern NSString *const PetInteractionHeartThresholdKey;
 extern NSString *const PetInteractionAnnoyedThresholdKey;
 extern NSString *const PetInteractionIntervalKey;
+// 跨会话消息的小信使，默认开。
+extern NSString *const PetMessengerEnabledKey;
 // 启动保护按代理软件分别保存；增加软件时定义独立的布尔键。
 extern NSString *const CCPetsShadowrocketLaunchCheckKey;
 extern NSString *const CCPetsLaunchProtectionStrictRoutingKey;

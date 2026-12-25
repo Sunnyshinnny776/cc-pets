@@ -22,6 +22,7 @@
 #import "CCPetsProfiles.h"
 #import "MenuToggleSwitch.h"
 #import "CCPetsStatusItem.h"
+#import "CCPetsCourier.h"
 #import <UserNotifications/UserNotifications.h>
 #import <signal.h>
 #import <sys/stat.h>
@@ -287,6 +288,12 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 - (void)focusBridgeSession:(NSMenuItem *)sender;
 - (void)addBridgeItemsToMenu:(NSMenu *)menu deliveries:(NSArray<NSDictionary *> *)deliveries
     pending:(NSDictionary<NSString *, NSNumber *> *)pending;
+@end
+
+// 跨会话消息的小信使。
+@interface AppDelegate (Courier)
+- (void)deliverMessengerLetters:(NSArray<NSDictionary *> *)deliveries;
+- (void)toggleBridgeCourier:(NSButton *)sender;
 @end
 
 // 显示位置：桌宠窗口与菜单栏图标的显隐。「仅菜单栏」时桌宠和它的浮层（状态卡、气泡、
