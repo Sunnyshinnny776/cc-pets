@@ -10,6 +10,7 @@ NSString *const PetInteractionEnabledKey = @"CCPetsInteractionEnabled";
 NSString *const PetInteractionHeartThresholdKey = @"CCPetsInteractionHeartThreshold";
 NSString *const PetInteractionAnnoyedThresholdKey = @"CCPetsInteractionAnnoyedThreshold";
 NSString *const PetInteractionIntervalKey = @"CCPetsInteractionInterval";
+NSString *const PetMessengerEnabledKey = @"CCPetsMessengerEnabled";
 NSString *const CCPetsShadowrocketLaunchCheckKey = @"CCPetsLaunchProtection.Shadowrocket";
 NSString *const CCPetsLaunchProtectionStrictRoutingKey = @"CCPetsLaunchProtection.StrictRouting";
 NSString *const CCPetsDisplayModeKey = @"CCPetsDisplayMode";

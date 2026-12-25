@@ -8,6 +8,7 @@
 
 @class CCPetsStatusItemController;
 @class CCPetsBridgeMonitor, CCPetsClientMonitor;
+@class CCPetsCourier;
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property NSPanel *panel;
@@ -69,6 +70,10 @@
 @property NSProgressIndicator *profileProgressIndicator;
 // 已为哪个时间点之前的送达发过系统通知。
 @property NSTimeInterval bridgeNotifiedAt;
+// 信使已把信送到的最后送达时间。更晚的消息还在路上，角标先不算。
+@property NSTimeInterval bridgeLandedAt;
+// 信箱从空变为有积压的时刻（systemUptime），空时为 0。
+@property NSTimeInterval bridgePendingSince;
 @property BOOL statusBubbleExpanded;
 @property BOOL statusBubbleAbove;
 @property BOOL hasAgentStatus;
@@ -121,6 +126,8 @@
 @property NSArray<NSDictionary *> *cachedPetOptions;
 @property NSDate *cachedPetOptionsStamp;
 @property PetView *petView;
+// 跨会话消息的小信使，第一次送信时才创建。
+@property CCPetsCourier *courier;
 @property CCPetsUsageMonitor *usageMonitor;
 @property unsigned long long agentEventOffset;
 @property NSMutableData *agentEventPartialLine;

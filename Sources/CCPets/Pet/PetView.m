@@ -6,6 +6,44 @@ static double BreathRange(double low, double high) {
     return low + (high-low) * arc4random_uniform(1001) / 1000.0;
 }
 
+id RenderPetCell(NSImage *sheet, NSInteger rows, CCPetsPetEnhancement *enhancement, NSInteger row, NSInteger frame,
+    NSSize pointSize, CGFloat scale) {
+    if (!sheet || rows <= 0 || pointSize.width <= 0 || pointSize.height <= 0) return nil;
+    NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);
+    NSInteger pixelHeight = (NSInteger)ceil(pointSize.height * scale);
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:pixelWidth pixelsHigh:pixelHeight
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    rep.size = pointSize;
+
+    CGFloat cellWidth = sheet.size.width / 8.0;
+    CGFloat cellHeight = sheet.size.height / rows;
+    NSRect source = NSMakeRect(frame * cellWidth,
+        sheet.size.height - (row + 1) * cellHeight, cellWidth, cellHeight);
+
+    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = context;
+    CGImageRef tile = CopyPetFrame(sheet, rows, row, frame);
+    NSImage *image = sheet;
+    if (tile) {
+        image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
+        source = (NSRect){NSZeroPoint, image.size};
+        CGImageRelease(tile);
+    }
+    [image drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
+        operation:NSCompositingOperationSourceOver fraction:1.0
+        respectFlipped:NO hints:@{NSImageHintInterpolation:
+            @(enhancement.smooth ? NSImageInterpolationHigh : NSImageInterpolationNone)}];
+    [NSGraphicsContext restoreGraphicsState];
+
+    id cell = (__bridge id)rep.CGImage;
+    if (!cell) return nil;
+    return enhancement ? [enhancement displayFrame:cell] : cell;
+}
+
 @implementation PetView {
     // 每行至多 8 格。循环播放时复用最终显示位图，不复制像素。
     // 思考和敲键盘在一次工具调用前后会反复切换，允许它们共用同一份预算。
@@ -755,43 +793,8 @@ static double BreathRange(double low, double high) {
     return image;
 }
 - (id)renderCellForRow:(NSInteger)row frame:(NSInteger)frame {
-    NSRect target = NSInsetRect(self.bounds, 2, 0);
-    NSSize pointSize = target.size;
-    if (pointSize.width <= 0 || pointSize.height <= 0) return nil;
-    CGFloat scale = self.spriteScale;
-    NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);
-    NSInteger pixelHeight = (NSInteger)ceil(pointSize.height * scale);
-
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL pixelsWide:pixelWidth pixelsHigh:pixelHeight
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-    rep.size = pointSize;
-
-    CGFloat cellWidth = self.sheet.size.width / 8.0;
-    CGFloat cellHeight = self.sheet.size.height / self.spriteRowCount;
-    NSRect source = NSMakeRect(frame * cellWidth,
-        self.sheet.size.height - (row + 1) * cellHeight, cellWidth, cellHeight);
-
-    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext.currentContext = context;
-    CGImageRef tile = CopyPetFrame(self.sheet, self.spriteRowCount, row, frame);
-    NSImage *image = self.sheet;
-    if (tile) {
-        image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
-        source = (NSRect){NSZeroPoint, image.size};
-        CGImageRelease(tile);
-    }
-    [image drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
-        operation:NSCompositingOperationSourceOver fraction:1.0
-        respectFlipped:NO hints:@{NSImageHintInterpolation:
-            @(self.enhancement.smooth ? NSImageInterpolationHigh : NSImageInterpolationNone)}];
-    [NSGraphicsContext restoreGraphicsState];
-
-    id cell = (__bridge id)rep.CGImage;
-    if (!cell) return nil;
-    return self.enhancement ? [self.enhancement displayFrame:cell] : cell;
+    return RenderPetCell(self.sheet, self.spriteRowCount, self.enhancement, row, frame,
+        NSInsetRect(self.bounds, 2, 0).size, self.spriteScale);
 }
 // 只打标记，真正换图交给 AppKit 的显示周期。
 //
