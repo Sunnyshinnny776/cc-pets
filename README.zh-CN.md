@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.6.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
+  <img src="docs/images/cover.png" alt="CC Pets v2.7.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
 </p>
 
 # CC Pets
@@ -9,24 +9,22 @@
 一个支持 Codex、Claude Code 和 Antigravity（CLI 和 App）的 macOS 原生桌宠。可以独立启动，也会随已接入的 CLI 启动，
 显示会话状态、额度和本地 Token 用量。
 
-## v2.6.0
+## v2.7.0
 
 ### 新功能
 
-- **挑一只宠物，或自己做一只**。高清 ByteMochi 会眨眼、四处张望，闲久了还会打盹。
-  在「宠物」页预览 PetDex 社区宠物，或用「桌宠工作室」给自己的桌宠补动作。
-- **接入 Antigravity**。查看 CLI 和 App 的会话状态，分别统计 Token 用量，按账号查看 Gemini 订阅额度。
-- **跨 Mac 协作**。在「桥接 → 远程连接」配置 Slack 后，可以发现其他 Mac 上的在线会话，
-  互发消息和附件，在原线程里继续讨论。
-- **跳回 Rex**。点击状态卡回到本机会话，开启 Rex 的 Remote Control 后还可选中对应标签页。
+- **小信使**。收到 CC Bridge 消息时，迷你 ByteMochi 会跑来送信，每条消息一封。第一封信落下时，状态卡亮起未读角标。
+- **Antigravity App**。打开 CC Bridge 时，自动为已初始化的 App 配置 Sidecar。
+- **会话昵称**。本机在线会话的动物昵称跨客户端、账号和项目去重，已有会话保留原来的 ref。
 
 ### bug 修复
 
-- 修复切换动画时偶发的闪退。
-- 修复处理低额度提醒时的闪退。
-- 修复 Codex 恢复会话后状态卡跳错终端的问题。
+- 修复 Codex 0.180 的终端标签页昵称和状态卡回跳问题。
+- 合并发给忙碌 Codex 会话的唤醒通知，投递卡住时自动重试。
+- 修复 Claude 日志缺少 `requestId` 时重复统计同一请求的问题。
+- 修复切换时区后 Codex 每日用量重复计入的问题。
 
-详见[版本说明与升级提示](./docs/release-notes-v2.6.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
+详见[版本说明与升级提示](./docs/release-notes-v2.7.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 界面预览
 
