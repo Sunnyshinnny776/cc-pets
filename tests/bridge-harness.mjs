@@ -242,6 +242,7 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
 // 5. Claude → Codex：codex queue 只投一行到信提醒；正文留在信箱，由 Codex 的 UserPromptSubmit hook 注入，
 //    带来源、一行降权说明和回复地址。
 {
+  hook("Codex", codexAgent, { hook_event_name: "Stop", session_id: CODEX_SESSION, cwd });
   const result = runCli(["send", "--summary", "  跑测试\n并汇报结果，越长越要截断  ", CODEX_NAME, "请跑一下测试"], { agent: claudeAgent });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.split("\n")[0], "cc-bridge · 发送消息提醒：跑测试 并汇报结果，越长越要…");
@@ -371,6 +372,7 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /没有找到在线会话/);
   const codexRef = store.readSession(CODEX_SESSION).ref;
+  hook("Codex", codexAgent, { hook_event_name: "Stop", session_id: CODEX_SESSION, cwd });
   const withRef = runCli(["send", `${CODEX_NAME} [${codexRef}]`, "带 ref"], { agent: claudeAgent });
   assert.equal(withRef.status, 0, withRef.stderr);
   hook("Codex", codexAgent, { hook_event_name: "UserPromptSubmit", session_id: CODEX_SESSION, cwd, prompt: queueCalls().at(-1)[4] });
@@ -435,6 +437,7 @@ const CODEX_DISPLAY_PATTERN = String.raw`${escapeRegExp(CODEX_ADDRESS)} · \p{Sc
 
 // 13. 空闲订阅：Stop 后订阅者收到一次性通知（经 codex queue 投给 Codex 订阅者）。
 {
+  hook("Codex", codexAgent, { hook_event_name: "Stop", session_id: CODEX_SESSION, cwd });
   const before = queueCalls().length;
   const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "send_message", arguments: { to: CLAUDE_NAME, message: "做完告诉我", notify_when_idle: true } } };
   const sent = runCli(["mcp"], { input: `${JSON.stringify(request)}\n`, agent: codexAgent });
@@ -1480,20 +1483,20 @@ exit 0
   fs.writeFileSync(failingCodex, "#!/bin/sh\necho nope >&2\nexit 1\n", { mode: 0o755 });
   const name = store.readSession(RECEIVER).name;
   const agent = `Claude:${sender.pid}`;
-  const timedOut = runCli(["send", name, "超时的消息"], { agent, extraEnv: { CODEX_REAL_BIN: slowCodex, CC_BRIDGE_QUEUE_TIMEOUT_SECONDS: "0.2" } });
-  assert.equal(timedOut.status, 0, timedOut.stderr);
-  assert.match(timedOut.stdout, /自动投递不可用/);
-  const slow = store.listReceipts().find((entry) => entry.to?.session === RECEIVER);
-  assert.equal(slow.status, "pending");
-  assert.equal(store.pendingCount(RECEIVER), 1, "超时后正文仍在信箱，不能丢");
   const failed = runCli(["send", name, "失败的消息"], { agent, extraEnv: { CODEX_REAL_BIN: failingCodex } });
   assert.equal(failed.status, 0, failed.stderr);
   assert.match(failed.stdout, /自动投递不可用/);
-  assert.equal(store.pendingCount(RECEIVER), 2);
+  assert.equal(store.pendingCount(RECEIVER), 1);
+  const timedOut = runCli(["send", name, "超时的消息"], { agent, extraEnv: { CODEX_REAL_BIN: slowCodex, CC_BRIDGE_QUEUE_TIMEOUT_SECONDS: "0.2" } });
+  assert.equal(timedOut.status, 0, timedOut.stderr);
+  assert.match(timedOut.stdout, /自动投递不可用/);
+  assert.equal(store.pendingCount(RECEIVER), 2, "超时后正文仍在信箱，不能丢");
+  assert.equal(runCli(["dispatch-codex", RECEIVER]).status, 0);
+  assert.ok(!queueCalls().some((call) => call[2] === RECEIVER), "超时后可能已排队，租约内不能重复唤醒");
   const fallback = JSON.parse(hook("Codex", `Codex:${receiver.pid}`, {
     hook_event_name: "UserPromptSubmit", session_id: RECEIVER, cwd, prompt: "继续"
   }).stdout).hookSpecificOutput.additionalContext;
-  assert.match(fallback, /---\n超时的消息\n[^]*---\n失败的消息$/);
+  assert.match(fallback, /---\n失败的消息\n[^]*---\n超时的消息$/);
   assert.equal(store.pendingCount(RECEIVER), 0);
 }
 
@@ -1664,13 +1667,25 @@ exit 0
   assert.equal(store.readSession(target).status, "busy");
   assert.equal(store.pendingCount(target), 0);
 
-  // 回合中途用 check_inbox 提前读走：提醒排在正文前面，过期提醒不再开启回合，也不留下忙碌状态。
+  const stop = () => hook("Codex", recipient, { hook_event_name: "Stop", session_id: target, cwd });
+  const dispatch = () => assert.equal(runCli(["dispatch-codex", target]).status, 0);
+
+  // 实际复现场景：忙碌时逐封收发，五封提前读完，Stop 后也不该有任何新增提醒。
+  for (let i = 1; i <= 5; i++) {
+    send(`HS5-${i}`, `body-${i}`);
+    const early = inbox();
+    assert.ok(early.startsWith(`${line(`HS5-${i}`)}\n\n[cc-pets 来自协作会话]`));
+    assert.ok(early.endsWith(`---\nbody-${i}`));
+  }
+  stop();
+  dispatch();
+  assert.deepEqual(notices(), [line("same")]);
+  assert.equal(store.pendingCount(target), 0);
+
+  // 空闲时已经排队、又被抢先读走的提醒仍需拦截。
   send("early", "early-body");
   await noticeCount(2);
-  const early = inbox();
-  assert.ok(early.startsWith(`${line("early")}\n\n[cc-pets 来自协作会话]`));
-  assert.ok(early.endsWith("---\nearly-body"));
-  hook("Codex", recipient, { hook_event_name: "Stop", session_id: target, cwd });
+  assert.ok(inbox().endsWith("---\nearly-body"));
   petHook(notices().at(-1));
   assert.deepEqual(submit(notices().at(-1)), { continue: false });
   assert.equal(store.readSession(target).status, "idle");
@@ -1686,6 +1701,14 @@ exit 0
   assert.ok(typed.hookSpecificOutput.additionalContext.endsWith("---\ntyped-body"));
   assert.equal(typed.systemMessage, line("typed"));
   assert.equal(hook("Codex", recipient, prompt("human input")).stdout, "", "没有来信的普通输入不停掉，也不附加内容");
+
+  // 用户输入已带走原来的队首，排队中的同一条提醒可以处理新到的消息。
+  send("next", "next-body");
+  stop();
+  dispatch();
+  assert.equal(notices().length, 3);
+  assert.ok(submit(notices().at(-1)).hookSpecificOutput.additionalContext.endsWith("---\nnext-body"));
+  stop();
 
   // 等不到信箱锁时不能当成过期提醒，否则未读消息会留在信箱里没人处理。
   send("locked", "locked-body");
@@ -1703,6 +1726,7 @@ exit 0
   assert.ok(submit(notices().at(-1)).hookSpecificOutput.additionalContext.endsWith("---\nlocked-body"));
 
   // 总量超限时分批，剩下的另排一条提醒，不丢也不重复。
+  stop();
   send("big-a", `A${"甲".repeat(2000)}`);
   await noticeCount(5);
   send("big-b", `B${"乙".repeat(2000)}`);
@@ -1710,25 +1734,115 @@ exit 0
   assert.match(batch.hookSpecificOutput.additionalContext, /A甲/);
   assert.doesNotMatch(batch.hookSpecificOutput.additionalContext, /B乙/);
   assert.equal(batch.systemMessage, undefined);
+  dispatch();
+  assert.equal(notices().length, 5, "剩余批次也要等到 Stop");
+  stop();
   await noticeCount(6);
   assert.equal(notices().at(-1), line("big-b"));
   assert.match(submit(notices().at(-1)).hookSpecificOutput.additionalContext, /B乙/);
   assert.equal(store.pendingCount(target), 0);
 
   // 收发两端语言不同，也能认出已经显示过的那条提醒。
+  stop();
   send("hello", "cross-locale", { CC_PETS_LANGUAGE: "en" });
   await noticeCount(7);
   assert.equal(notices().at(-1), `● cc-bridge · ${animal} · New message: hello`);
   const english = submit(notices().at(-1));
   assert.ok(english.hookSpecificOutput.additionalContext.endsWith("---\ncross-locale"));
   assert.equal(english.systemMessage, undefined);
+
+  // 回合中压缩上下文仍是忙碌。只读走第一批，Stop 后合并剩余的两封。
+  send("partial", "早".repeat(2700));
+  send("remain", "remain-body");
+  hook("Codex", recipient, { hook_event_name: "SessionStart", source: "compact", session_id: target, cwd });
+  assert.equal(store.readSession(target).status, "busy");
+  assert.match(inbox(), /早早早/);
+  send("last", "last-body");
+  dispatch();
+  assert.equal(notices().length, 7);
+  stop();
+  dispatch();
+  await noticeCount(8);
+  assert.equal(notices().at(-1), line("remain"));
+  assert.match(submit(notices().at(-1)).hookSpecificOutput.additionalContext, /remain-body[^]*last-body$/);
+  assert.equal(store.pendingCount(target), 0);
+  assert.equal(notices().length, 8);
+}
+
+// 42. 模拟 Stop 缺失、调度进程中断和重启。通过回拨测试状态的时间戳验证兜底，不等待五分钟。
+{
+  const target = crypto.randomUUID(), source = crypto.randomUUID();
+  const recipient = `Codex:${fakeAgent("codex").pid}`, sender = `Claude:${fakeAgent("claude").pid}`;
+  const fire = (hook_event_name, prompt) => hook("Codex", recipient, { hook_event_name, session_id: target, cwd, prompt });
+  fire("SessionStart");
+  hook("Claude", sender, { hook_event_name: "SessionStart", session_id: source, cwd });
+  const name = store.readSession(target).name;
+  const notices = () => queueCalls().filter((call) => call[2] === target).map((call) => call[4]);
+  const waitForNotice = async (count) => {
+    for (const start = Date.now(); notices().length < count && Date.now() - start < 8000;)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(notices().length, count);
+  };
+  const directory = path.join(store.bridgeDirectory(), "inbox", target);
+  const wake = path.join(directory, ".codex-wake");
+  fire("UserPromptSubmit", "working");
+  assert.equal(runCli(["send", name, "lost-stop"], { agent: sender }).status, 0);
+  assert.deepEqual(notices(), []);
+  const old = Date.now() - 360000;
+  const record = store.readSession(target);
+  writeState(path.join(store.bridgeDirectory(), "sessions", target + ".json"), { ...record, updatedAt: old });
+  const file = path.join(directory, jsonFiles(directory)[0]);
+  writeState(file, { ...readJson(file), createdAt: old });
+  await waitForNotice(1);
+  assert.match(fire("UserPromptSubmit", notices()[0]).stdout, /lost-stop/);
+  assert.equal(store.pendingCount(target), 0);
+
+  assert.equal(runCli(["send", name, "recover-lease"], { agent: sender }).status, 0);
+  const head = readJson(path.join(directory, jsonFiles(directory)[0]));
+  const lease = { id: head.id, token: "interrupted", until: Date.now() + 40000 };
+  writeState(wake, lease);
+  store.writeReceipt({ ...store.readReceipt(head.id), noticeUntil: lease.until });
+  fire("SessionStart");
+  assert.equal(runCli(["dispatch-codex", target]).status, 0);
+  assert.equal(notices().length, 1, "未过期租约不能抢占");
+  writeState(wake, { ...lease, until: old });
+  store.writeReceipt({ ...store.readReceipt(head.id), noticeUntil: old });
+  fire("SessionStart");
+  await waitForNotice(2);
+  assert.match(fire("UserPromptSubmit", notices()[1]).stdout, /recover-lease/);
+  assert.equal(store.pendingCount(target), 0);
+  assert.equal(fs.existsSync(wake), false);
+  fire("Stop");
+  assert.equal(notices().length, 2);
+}
+
+// 43. 暂时失败后无需新消息触发重试，恢复后只投递一次。
+{
+  const target = crypto.randomUUID(), source = crypto.randomUUID();
+  const recipient = `Codex:${fakeAgent("codex").pid}`, sender = `Claude:${fakeAgent("claude").pid}`;
+  hook("Codex", recipient, { hook_event_name: "SessionStart", session_id: target, cwd });
+  hook("Claude", sender, { hook_event_name: "SessionStart", session_id: source, cwd });
+  const flaky = path.join(root, "bin/codex-fail-once");
+  fs.writeFileSync(flaky, `#!/bin/sh
+if mkdir '${flaky}.attempt' 2>/dev/null; then exit 1; fi
+exec '${env.CODEX_REAL_BIN}' "$@"
+`, { mode: 0o755 });
+  const sent = runCli(["send", store.readSession(target).name, "retry-once"], { agent: sender, extraEnv: { CODEX_REAL_BIN: flaky } });
+  assert.match(sent.stdout, /自动投递不可用/);
+  const notices = () => queueCalls().filter((call) => call[2] === target);
+  for (const start = Date.now(); !notices().length && Date.now() - start < 8000;)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(notices().length, 1);
+  const result = hook("Codex", recipient, { hook_event_name: "UserPromptSubmit", session_id: target, cwd, prompt: notices()[0][4] });
+  assert.match(result.stdout, /retry-once/);
+  assert.equal(store.pendingCount(target), 0);
 }
 
 // App-managed Sidecar and PreInvocation use separate processes. A new arrival between
 // the external nudge and the hook must stay queued even when the two summaries match.
 {
   const options = store.readBridgeOptions();
-  store.setBridgeEnabled(true, { ...options, antigravityApp: true });
+  store.setBridgeEnabled(true, { ...options, antigravityApp: false }); // 旧版保存的默认关闭值不再阻止 App。
   const session = crypto.randomUUID();
   const backend = path.join(root, "Antigravity.app/Contents/Resources/bin/language_server");
   fs.mkdirSync(path.dirname(backend), { recursive: true });
@@ -1773,6 +1887,7 @@ exit 0
     assert.fail("Sidecar did not notify the next head");
   };
   await fire("SessionStart");
+  assert.equal(store.readSession(session).provider, "Antigravity App");
   send("app-first");
   const first = await noticeAt(0);
   assert.match(first, /^● cc-bridge · [a-z0-9]+ · 新消息提醒：same$/);
@@ -1788,6 +1903,55 @@ exit 0
   assert.match(JSON.stringify(await fire("PreInvocation", second)), /app-second/);
   app.stdin.end();
   store.setBridgeEnabled(true, options);
+}
+
+// 不同账号、宿主、项目从相同的哈希位置开始分配，也不能共用动物名。
+{
+  const animal = session => store.readSession(session).name.split(".").at(-1);
+  const host = fakeAgent("claude"), codex = fakeAgent("codex");
+  const ids = [];
+  for (let i = 0; ids.length < 3; i++) {
+    const id = "same-animal-" + i;
+    if (crypto.createHash("sha1").update(id).digest().readUInt32BE(0) % 100 === 71) ids.push(id);
+  }
+  const start = (id, provider, profile, workspace) => runCli(["hook"], {
+    agent: provider + ":" + (provider === "Claude" ? host.pid : codex.pid),
+    extraEnv: { CC_BRIDGE_HOOK: provider, CC_PETS_PROFILE_NAME: profile, CC_PETS_LANGUAGE: "en" },
+    input: JSON.stringify({hook_event_name: "SessionStart", session_id: id, cwd: workspace})
+  });
+  start(ids[0], "Codex", "codex", "/one");
+  start(ids[1], "Claude", "personal", "/two");
+  start(ids[2], "Claude", "work", "/three");
+  assert.equal(new Set(ids.map(animal)).size, 3);
+  const original = store.readSession(ids[0]);
+  const later = store.readSession(ids[1]);
+  const sessionFile = id => path.join(store.bridgeDirectory(), "sessions", id + ".json");
+  // 模拟升级前已有两个不同前缀的同名动物，保留原有 ref 和项目段。
+  const legacy = { ...later, name: "personal.two." + animal(ids[0]), startedAt: original.startedAt + 1 };
+  delete legacy.globalAnimal;
+  writeState(sessionFile(ids[1]), legacy);
+  start(ids[1], "Claude", "personal", "/changed");
+  assert.equal(store.readSession(ids[0]).name, original.name);
+  assert.equal(store.readSession(ids[1]).ref, later.ref);
+  assert.match(store.readSession(ids[1]).name, /^personal\.two\./);
+  assert.equal(new Set(ids.map(animal)).size, 3);
+  const migrated = store.readSession(ids[1]).name;
+  start(ids[1], "Claude", "personal", "/again");
+  assert.equal(store.readSession(ids[1]).name, migrated);
+
+  // 填满动物词库后再添加数字，跨宿主仍不能复用相同昵称。
+  const generated = [];
+  for (let i = 0; i < 102; i++) {
+    const id = "pool-" + i;
+    start(id, i % 2 ? "Claude" : "Codex", "extra-profile", "/a-very-long-project-directory-for-the-pool-" + i);
+    generated.push(animal(id));
+    assert.ok(store.readSession(id).name.length <= 40);
+  }
+  assert.equal(new Set(generated).size, generated.length);
+  assert.ok(generated.some(name => /2$/.test(name)));
+  const firstNumber = generated.findIndex(name => /[0-9]$/.test(name));
+  assert.ok(firstNumber >= 0);
+  assert.ok(generated.slice(firstNumber).every(name => /[0-9]$/.test(name)));
 }
 
 console.log("bridge-harness: all passed");

@@ -3,6 +3,7 @@
 #import "CCPetsFormBuilder.h"
 #import "CCPetsBridgeStore.h"
 #import "CCPetsL10n.h"
+#import "CCPetsPreferences.h"
 #import "CCPetsSlackEditor.h"
 #import "CCPetsUIStyle.h"
 #import "CCPetsWorkbench.h"
@@ -16,6 +17,7 @@
 - (void)toggleBridgeTabTitle:(NSButton *)sender;
 - (void)toggleBridgeApproval:(NSButton *)sender;
 - (void)toggleBridgeBadge:(NSButton *)sender;
+- (void)toggleBridgeCourier:(NSButton *)sender;
 - (void)toggleBridgeNotification:(NSButton *)sender;
 @end
 
@@ -118,7 +120,8 @@ static id<CCBridgePageActions> Actions(void) { return (id)NSApp.delegate; }
     [self.form addGroupWithTitle:L(@"Auto-approve") rows:rows footer:nil];
     [self.form addGroupWithTitle:L(@"Pet alerts") rows:@[
         [self setting:L(@"Bridge unread badge") action:@selector(toggleBridgeBadge:) tag:0],
-        [self setting:L(@"Bridge message notifications") action:@selector(toggleBridgeNotification:) tag:0]
+        [self setting:L(@"Bridge message notifications") action:@selector(toggleBridgeNotification:) tag:0],
+        [self setting:L(@"Courier animation") action:@selector(toggleBridgeCourier:) tag:0]
     ] footer:nil];
 }
 
@@ -139,6 +142,7 @@ static id<CCBridgePageActions> Actions(void) { return (id)NSApp.delegate; }
         for (NSButton *button in self.settings) {
             button.enabled = enabled && !busy;
             if (button.action == @selector(toggleBridgeBadge:)) button.state = [NSUserDefaults.standardUserDefaults boolForKey:BridgeBadgeEnabledKey];
+            else if (button.action == @selector(toggleBridgeCourier:)) button.state = CCPetsPrefBool(PetMessengerEnabledKey);
             else if (button.action == @selector(toggleBridgeNotification:)) button.state = [NSUserDefaults.standardUserDefaults boolForKey:BridgeNotificationKey];
             else if (!busy) button.state = [Actions() currentBridgeStateForSwitch:button];
         }

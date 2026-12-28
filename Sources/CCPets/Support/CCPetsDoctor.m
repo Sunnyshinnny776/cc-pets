@@ -501,7 +501,6 @@ static NSArray<NSDictionary *> *DoctorSections(BOOL inApp) {
         [sections addObject:@{@"title": @"CC Bridge", @"results": @[Result(@"info", L(@"Off (optional; turn on with cc-pets bridge enable)"), nil)]}];
     } else {
         NSMutableArray *bridge = [NSMutableArray arrayWithObject:Result(@"ok", L(@"Enabled"), nil)];
-        BOOL agyAppEnabled = [CCBridgeOptions()[@"antigravityApp"] boolValue];
         for (NSDictionary *profile in registeredProfiles) {
             NSString *name = profile[@"displayName"] ?: profile[@"slug"] ?: profile[@"provider"];
             BOOL antigravity = [profile[@"provider"] isEqualToString:CCPetsProfileProviderAntigravity];
@@ -517,11 +516,11 @@ static NSArray<NSDictionary *> *DoctorSections(BOOL inApp) {
                 check[@"repairProfileID"] = profile[@"id"];
             }
             [bridge addObject:check];
-            if (antigravity && agyAppEnabled && CCPetsProfileIsOfficialDefault(profile)) {
+            if (antigravity && CCPetsAntigravityAppAvailable(profile)) {
                 BOOL installedSidecar = CCPetsAntigravityAppSidecarInstalled(profile);
                 NSMutableDictionary *sidecar = [Result(installedSidecar ? @"ok" : @"warn",
                     installedSidecar ? L(@"Antigravity App Sidecar configured") : L(@"Antigravity App Sidecar needs repair"),
-                    installedSidecar ? nil : @"cc-pets bridge configure --agy-app=on") mutableCopy];
+                    installedSidecar ? nil : @"cc-pets bridge enable") mutableCopy];
                 if (!installedSidecar) sidecar[@"repairProfileID"] = profile[@"id"];
                 [bridge addObject:sidecar];
             }
@@ -612,8 +611,7 @@ static int RepairProfile(NSString *profileID) {
     BOOL claude = [profile[@"provider"] isEqualToString:CCPetsProfileProviderClaude];
     BOOL antigravity = [profile[@"provider"] isEqualToString:CCPetsProfileProviderAntigravity];
     BOOL repairAntigravityBridge = antigravity && CCBridgeEnabled();
-    BOOL repairAntigravityApp = repairAntigravityBridge && CCPetsProfileIsOfficialDefault(profile) &&
-        [CCBridgeOptions()[@"antigravityApp"] boolValue];
+    BOOL repairAntigravityApp = repairAntigravityBridge && CCPetsAntigravityAppAvailable(profile);
     NSArray<NSString *> *files = claude ? CCPetsClaudeIntegrationFilesAtHome(profile[@"home"])
         : @[ProfileHooksPath(profile)];
     if (antigravity) {

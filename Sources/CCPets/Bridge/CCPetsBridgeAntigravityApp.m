@@ -27,8 +27,7 @@ static void StopSidecar(int signalNumber) {
 }
 
 static BOOL WakeEnabled(void) {
-    NSDictionary *options = CCBridgeOptions();
-    return [options[@"antigravityApp"] boolValue] && [options[@"wake"] boolValue];
+    return CCBridgeEnabled() && [CCBridgeOptions()[@"wake"] boolValue];
 }
 
 static BOOL IsHostedConversation(NSDictionary *session, NSNumber *hostPID) {

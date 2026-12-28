@@ -8,7 +8,8 @@
 // WebP decodes the entire sheet even when AppKit draws one cell. Keep independent
 // lossless blocks in a disposable, memory-mapped file. One slot for the bundled
 // pet and one for the last external pet, regardless of zoom or screen changes.
-static const NSUInteger MaxPixels = 24 * 1024 * 1024;
+// Allow a 3x 8x9 sheet (4608 x 5616) within a 100 MiB RGBA raster budget.
+static const NSUInteger MaxPixels = 25 * 1024 * 1024;
 static const NSUInteger MaxBytes = 64 * 1024 * 1024;
 static char StoreKey;
 typedef struct {
@@ -131,8 +132,10 @@ NSImage *LoadPetPlaybackImage(NSString *path, NSSize cellSize, NSInteger rows) {
     if (rows != 9 && rows != 11) return nil;
     NSData *source = ReadBounded(path);
     NSImage *image = source.length ? [[NSImage alloc] initWithData:source] : nil;
-    NSSize size = image.size;
-    if (!image || size.width * size.height < 4 * 1024 * 1024 || size.width * size.height > MaxPixels)
+    // NSImage.size is in points and can vary with PNG resolution metadata.
+    NSImageRep *rep = image.representations.firstObject;
+    NSInteger w = rep.pixelsWide, h = rep.pixelsHigh;
+    if (w <= 0 || h <= 0 || (NSUInteger)w > MaxPixels / h || w * h < 4 * 1024 * 1024)
         return LoadPetSpriteImage(path, cellSize, rows);
     NSString *file = StorePath(path);
     NSData *store = OpenStore(file, source, rows);

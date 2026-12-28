@@ -64,7 +64,7 @@ printf '%s\n%s\n%s\n' 'Claude' "${CC_PETS_TERMINAL_TTY:t}" "${CC_PETS_PROFILE_ID
 
 print -rn -- '{"schemaVersion":1,"provider":"Claude","state":"starting"}' | \
   "${PET_BIN}" --provider-event >/dev/null 2>&1 || true
-# 桌宠是常驻进程，会一直带着这里的环境。CLAUDE_CONFIG_DIR 是会话级的（claude-nw
+# 桌宠是常驻进程，会一直带着这里的环境。CLAUDE_CONFIG_DIR 是会话级的（claude-example
 # 之类的别名会设它），泄漏过去会让桌宠永久只统计"第一个拉起它的账号"。
 unset CC_PETS_BRIDGE_TITLE_TOKEN
 env -u CLAUDE_CONFIG_DIR open -g "${PET_APP}" --args --managed

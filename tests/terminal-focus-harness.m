@@ -134,6 +134,70 @@ static BOOL ExpectTTY(NSString *name, NSString *thread, NSDictionary *payload, N
     return NO;
 }
 
+// 用真实的写入进程模拟 0.180 的独立 TUI 日志。空文件也应能定位，不能依赖正文。
+static NSTask *LaunchFileLogger(NSString *directory, NSString *suffix) {
+    NSString *file = [directory stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:suffix]];
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
+    task.arguments = @[@"--log-fixture", file];
+    NSPipe *ready = [NSPipe pipe];
+    task.standardOutput = ready;
+    [task launch];
+    if (![ready.fileHandleForReading readDataOfLength:1].length) NSLog(@"无法打开测试日志 %@", file);
+    return task;
+}
+
+static BOOL CheckCodexFileLogs(NSString *home) {
+    NSString *directory = [home stringByAppendingPathComponent:@"log/tui"];
+    [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *block = @"block:01a25da6-340b-79bc-849e-b60438c56c31";
+    NSString *token = NSUUID.UUID.UUIDString;
+    NSTimeInterval start = NSDate.date.timeIntervalSince1970;
+    NSTask *first = LaunchFileLogger(directory, @".1.log");
+    BOOL ok = RegisterCodexLaunchForProcess(first.processIdentifier, @"/work/a",
+        @{@"tty": @"ttys041", @"program": @"rex", @"rexBlock": block, @"bridgeTitleToken": token}, start);
+    NSTimeInterval at = NSDate.date.timeIntervalSince1970;
+    TouchTUIReference(home, @"file-session", at);
+    NSDictionary *target = CodexLaunchTerminalForThread(@"file-session", @{@"hook_event_name": @"SessionStart"});
+    ok &= [target[@"bridgeTitleToken"] isEqual:token] && [target[@"clientPid"] isEqual:@(first.processIdentifier)];
+    NSDictionary *record = @{@"provider": @"Codex", @"codexHome": home, @"session": @"file-session"};
+    ok &= [CodexTerminalForRecordedSession(record)[@"rexBlock"] isEqual:block];
+
+    NSTask *rotated = LaunchFileLogger(directory, @".2.log");
+    ok &= RegisterCodexLaunchForProcess(rotated.processIdentifier, @"/work/a", @{@"tty": @"ttys042"}, start);
+    TouchTUIReference(home, @"rotated", at + 0.1);
+    ok &= ExpectTTY(@"轮转日志不参与配对", @"rotated", @{}, @"ttys041");
+    ok &= WriteReadyLog(home, rotated.processIdentifier, at + 0.2);
+    TouchTUIReference(home, @"mixed", at + 0.3);
+    ok &= ExpectTTY(@"新旧日志各有一个候选", @"mixed", @{}, nil);
+    [rotated terminate];
+    [rotated waitUntilExit];
+    // 后台重启后引用时间更新，但 TUI 没有重启。请求日志轮换后仍可配对。
+    NSString *daemon = [home stringByAppendingPathComponent:@"app-server-daemon/daemon.pid"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    [files createDirectoryAtPath:daemon.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [files createFileAtPath:daemon contents:nil attributes:nil];
+    [files setAttributes:@{NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:at + 16]}
+        ofItemAtPath:daemon error:nil];
+    TouchTUIReference(home, @"reconnected", at + 20);
+    ok &= ExpectTTY(@"后台请求日志已轮换", @"reconnected", @{}, @"ttys041");
+    ok &= WriteServerRequest(home, at + 20, @"thread/resume", @"reconnected", 11, @"codex-tui");
+    ok &= ExpectTTY(@"共享后台重连", @"reconnected", @{}, @"ttys041");
+    ok &= WriteServerRequest(home, at + 21, @"thread/resume", @"reconnected", 12, @"Codex Desktop");
+    ok &= ExpectTTY(@"桌面接手独立日志会话", @"reconnected", @{}, nil);
+    NSTask *second = LaunchFileLogger(directory, @".1.log");
+    ok &= RegisterCodexLaunchForProcess(second.processIdentifier, @"/work/a", @{@"tty": @"ttys043"}, start);
+    TouchTUIReference(home, @"simultaneous", at + 0.4);
+    ok &= ExpectTTY(@"同目录两个独立日志同时就绪", @"simultaneous", @{}, nil);
+    [first terminate];
+    [first waitUntilExit];
+    ok &= ExpectTTY(@"仅剩一个活动日志写入者", @"simultaneous", @{}, @"ttys043");
+    [second terminate];
+    [second waitUntilExit];
+    if (!ok) NSLog(@"Codex 独立日志终端配对失败");
+    return ok;
+}
+
 // Codex 共享服务下，hook 靠 codex-with-pet 的启动登记把会话配回终端。
 static BOOL CheckCodexLaunchPairing(void) {
     NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -143,6 +207,7 @@ static BOOL CheckCodexLaunchPairing(void) {
     setenv("CC_PETS_CODEX_HOME", codexHome.UTF8String, 1);
     setenv("CODEX_HOME", codexHome.UTF8String, 1);
     setenv("CC_PETS_PROFILE_HOME", codexHome.UTF8String, 1);
+
     NSTask *first = SleepingProcess(), *second = SleepingProcess(), *third = SleepingProcess();
     // 就绪时间必须晚于真实子进程的创建时间，否则应被 PID 复用保护拒绝。
     // 后续时间是模拟事件的时间线，无需真实 sleep 等待。
@@ -261,6 +326,10 @@ static BOOL CheckCodexLaunchPairing(void) {
     ok &= ExpectTTY(@"CLI 退出后的会话", @"thread-z", @{@"cwd": @"/work/b"}, nil);
     [second terminate];
     [second waitUntilExit];
+    NSString *newHome = [root stringByAppendingPathComponent:@"codex-file-logs"];
+    setenv("CODEX_HOME", newHome.UTF8String, 1);
+    setenv("CC_PETS_PROFILE_HOME", newHome.UTF8String, 1);
+    ok &= CheckCodexFileLogs(newHome);
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];
     return ok;
 }
@@ -364,6 +433,15 @@ static BOOL CheckRexTTY(const char *executable) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "--probe") == 0) return RunProbe();
+        if (argc == 3 && strcmp(argv[1], "--log-fixture") == 0) {
+            FILE *file = fopen(argv[2], "w");
+            if (!file) return EXIT_FAILURE;
+            putchar('1');
+            fflush(stdout);
+            sleep(60);
+            fclose(file);
+            return 0;
+        }
         if (argc > 1 && strcmp(argv[1], "--wait-fixture") == 0) { sleep(60); return 0; }
         BOOL ok = YES;
         ok &= CheckCandidates(@"Antigravity", @{

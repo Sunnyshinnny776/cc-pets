@@ -6,6 +6,44 @@ static double BreathRange(double low, double high) {
     return low + (high-low) * arc4random_uniform(1001) / 1000.0;
 }
 
+id RenderPetCell(NSImage *sheet, NSInteger rows, CCPetsPetEnhancement *enhancement, NSInteger row, NSInteger frame,
+    NSSize pointSize, CGFloat scale) {
+    if (!sheet || rows <= 0 || pointSize.width <= 0 || pointSize.height <= 0) return nil;
+    NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);
+    NSInteger pixelHeight = (NSInteger)ceil(pointSize.height * scale);
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:pixelWidth pixelsHigh:pixelHeight
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    rep.size = pointSize;
+
+    CGFloat cellWidth = sheet.size.width / 8.0;
+    CGFloat cellHeight = sheet.size.height / rows;
+    NSRect source = NSMakeRect(frame * cellWidth,
+        sheet.size.height - (row + 1) * cellHeight, cellWidth, cellHeight);
+
+    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = context;
+    CGImageRef tile = CopyPetFrame(sheet, rows, row, frame);
+    NSImage *image = sheet;
+    if (tile) {
+        image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
+        source = (NSRect){NSZeroPoint, image.size};
+        CGImageRelease(tile);
+    }
+    [image drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
+        operation:NSCompositingOperationSourceOver fraction:1.0
+        respectFlipped:NO hints:@{NSImageHintInterpolation:
+            @(enhancement.smooth ? NSImageInterpolationHigh : NSImageInterpolationNone)}];
+    [NSGraphicsContext restoreGraphicsState];
+
+    id cell = (__bridge id)rep.CGImage;
+    if (!cell) return nil;
+    return enhancement ? [enhancement displayFrame:cell] : cell;
+}
+
 @implementation PetView {
     // 每行至多 8 格。循环播放时复用最终显示位图，不复制像素。
     // 思考和敲键盘在一次工具调用前后会反复切换，允许它们共用同一份预算。
@@ -66,7 +104,6 @@ static double BreathRange(double low, double high) {
             owner:self userInfo:nil];
         [self addTrackingArea:tracking];
         [self rebuildCapabilities];
-        [self updateLookTracking];
     }
     return self;
 }
@@ -102,7 +139,7 @@ static double BreathRange(double low, double high) {
     [self updateBreathingAnimation];
 }
 // 定时器只看可见性。十六向跟随期间它也要转——注意力现在是有时限的，到点必须有人
-// 把它收回来，而 updateLookForScreenPoint: 只在鼠标移动时才被调用，鼠标一停就没人
+// 把它收回来，而 updateLookForMouseMove 只在鼠标移动时才被调用，鼠标一停就没人
 // 收尾了。跟随期间 nextFrame: 除了这个到期检查之外仍然什么都不做。
 - (void)updateFrameTimer {
     BOOL shouldRun = !self.animationSuspended;
@@ -139,6 +176,7 @@ static double BreathRange(double low, double high) {
 - (void)setAnimationSuspended:(BOOL)suspended {
     if (_animationSuspended == suspended) return;
     _animationSuspended = suspended;
+    [self updateLookTracking];
     [self updateFrameTimer];
     // 停表只管得住 NSTimer 驱动的逐帧动画。呼吸、弹簧这些走 CA，时钟在 render server
     // 那边，屏幕睡了照跑——必须把这一层的本地时间也冻住，否则 P0 省下来的电又漏回去。
@@ -171,16 +209,23 @@ static double BreathRange(double low, double high) {
         layer.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] - pausedAt;
     }
 }
+- (void)setAgentActive:(BOOL)active {
+    if (_agentActive == active) return;
+    _agentActive = active;
+    // 工作期间不会抽取待机动作。仅在进入工作态时释放，当前动画和工作循环各自持有帧。
+    if (active) [self.gestureCache removeAllObjects];
+    [self updateLookTracking];
+}
 - (void)startLookTracking {
     if (!self.hasLookRows || self.globalMouseMonitor || self.localMouseMonitor) return;
     __weak PetView *weakSelf = self;
     self.globalMouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
         handler:^(NSEvent *event) {
-            [weakSelf updateLookForScreenPoint:NSEvent.mouseLocation];
+            [weakSelf updateLookForMouseMove];
         }];
     self.localMouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
         handler:^NSEvent *(NSEvent *event) {
-            [weakSelf updateLookForScreenPoint:NSEvent.mouseLocation];
+            [weakSelf updateLookForMouseMove];
             return event;
         }];
 }
@@ -193,10 +238,11 @@ static double BreathRange(double low, double high) {
         [NSEvent removeMonitor:self.localMouseMonitor];
         self.localMouseMonitor = nil;
     }
-    self.lookDirection = -1;
 }
 - (void)updateLookTracking {
-    if (self.hasLookRows) [self startLookTracking];
+    // 工作、隐藏或离开窗口时不需要接收全局移动事件。宠物自身的热区仍由 NSTrackingArea 处理。
+    if (self.hasLookRows && self.window && !self.animationSuspended && !self.agentActive)
+        [self startLookTracking];
     else [self stopLookTracking];
 }
 // 注意力有惯性也有衰减，这是活物和传感器的分水岭。
@@ -212,7 +258,7 @@ static double BreathRange(double low, double high) {
         4.0 + 8.0 * (arc4random_uniform(1000) / 1000.0);
     [self playRow:0 throughFrame:5 oneShot:NO];
 }
-- (void)updateLookForScreenPoint:(NSPoint)screenPoint {
+- (void)updateLookForMouseMove {
     if (self.activeClip && ![self.activeClip isEqual:@"idle"]) return;
     if (!self.hasLookRows || self.draggingPet || self.oneShot || self.agentActive ||
         self.microActive || !self.window) return;
@@ -224,6 +270,8 @@ static double BreathRange(double low, double high) {
         self.attentionUntil = now + 3.0 + 5.0 * (arc4random_uniform(1000) / 1000.0);
     }
 
+    // 通过冷却和概率判断后再向窗口系统查询位置。
+    NSPoint screenPoint = NSEvent.mouseLocation;
     NSPoint windowPoint = [self.window convertPointFromScreen:screenPoint];
     NSPoint localPoint = [self convertPoint:windowPoint fromView:nil];
     if (NSPointInRect(localPoint, self.bounds)) return;
@@ -745,43 +793,8 @@ static double BreathRange(double low, double high) {
     return image;
 }
 - (id)renderCellForRow:(NSInteger)row frame:(NSInteger)frame {
-    NSRect target = NSInsetRect(self.bounds, 2, 0);
-    NSSize pointSize = target.size;
-    if (pointSize.width <= 0 || pointSize.height <= 0) return nil;
-    CGFloat scale = self.spriteScale;
-    NSInteger pixelWidth = (NSInteger)ceil(pointSize.width * scale);
-    NSInteger pixelHeight = (NSInteger)ceil(pointSize.height * scale);
-
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL pixelsWide:pixelWidth pixelsHigh:pixelHeight
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-    rep.size = pointSize;
-
-    CGFloat cellWidth = self.sheet.size.width / 8.0;
-    CGFloat cellHeight = self.sheet.size.height / self.spriteRowCount;
-    NSRect source = NSMakeRect(frame * cellWidth,
-        self.sheet.size.height - (row + 1) * cellHeight, cellWidth, cellHeight);
-
-    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext.currentContext = context;
-    CGImageRef tile = CopyPetFrame(self.sheet, self.spriteRowCount, row, frame);
-    NSImage *image = self.sheet;
-    if (tile) {
-        image = [[NSImage alloc] initWithCGImage:tile size:NSZeroSize];
-        source = (NSRect){NSZeroPoint, image.size};
-        CGImageRelease(tile);
-    }
-    [image drawInRect:NSMakeRect(0, 0, pointSize.width, pointSize.height) fromRect:source
-        operation:NSCompositingOperationSourceOver fraction:1.0
-        respectFlipped:NO hints:@{NSImageHintInterpolation:
-            @(self.enhancement.smooth ? NSImageInterpolationHigh : NSImageInterpolationNone)}];
-    [NSGraphicsContext restoreGraphicsState];
-
-    id cell = (__bridge id)rep.CGImage;
-    if (!cell) return nil;
-    return self.enhancement ? [self.enhancement displayFrame:cell] : cell;
+    return RenderPetCell(self.sheet, self.spriteRowCount, self.enhancement, row, frame,
+        NSInsetRect(self.bounds, 2, 0).size, self.spriteScale);
 }
 // 只打标记，真正换图交给 AppKit 的显示周期。
 //
@@ -919,6 +932,7 @@ static double BreathRange(double low, double high) {
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    [self updateLookTracking];
     // 进窗口才知道 backingScaleFactor，缓存要按真实倍率重建；呼吸也从这里起步。
     [self rebuildSpriteCache];
     [self updateBreathingAnimation];

@@ -91,10 +91,13 @@ NSString *CCBridgeEnqueueInboxWithReceipt(NSDictionary *message, NSDictionary *r
 NSArray<NSDictionary *> *CCBridgeClaimInbox(id sessionId);
 // 按到达顺序取尽量多的消息（总量有上限，至少一条），不管提醒是否已排队。wait 为 NO 时锁繁忙返回空；
 // 为 YES 时拿不到锁会抛异常，所以返回空就表示信箱确实没有消息。
-NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait);
+// 仅真实的 Codex 提醒到达时传入 codexNotice。主动读信不会撤回已排队的提醒。
+NSArray<NSDictionary *> *CCBridgeClaimInboxBatch(id sessionId, BOOL wait, NSString *codexNotice);
 // Antigravity：只取队首，且必须与提醒对应。
 NSArray<NSDictionary *> *CCBridgeClaimInboxHead(id sessionId, NSString *noticeID, NSString *wakeLine);
 NSDictionary *CCBridgeReserveWakeHead(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *));
+NSDictionary *CCBridgeReserveCodexWake(NSString *session, NSTimeInterval lease, NSString *(*format)(NSDictionary *), BOOL *retry);
+NSDictionary *CCBridgeFinishCodexWake(NSDictionary *head, NSDictionary *patch);
 // transport 非 nil 表示输出成功；nil 保留消息供重试。两种情况都会释放锁。
 void CCBridgeFinishInbox(id sessionId, NSArray<NSDictionary *> *messages, NSString *transport);
 NSUInteger CCBridgePendingCount(id sessionId);

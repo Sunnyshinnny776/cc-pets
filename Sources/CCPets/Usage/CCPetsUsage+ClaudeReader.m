@@ -11,13 +11,12 @@
 //
 // 关键差异：Claude 的 --resume / fork / compact 会把旧行原样复制进新文件，本机实测
 // 5575 行里有 692 行重复（12%）。不去重的话 7 天用量会虚高一成以上，所以按
-// message.id + requestId 做全局去重（两者缺失时回退 uuid）。同一次请求还会被拆成多行、
+// message.id 和请求标识（requestId 优先，其次 requestRef）去重。一次请求可能拆成多行、
 // 各带一份递增的 usage 快照，所以去重是**逐字段取最大值合并**而不是丢弃后续行，
 // 详见 ClaudeTokenTotals。
 
-// 记录缓存条目的版本。2 起记录多了 model 字段，结构体变长，旧条目按旧步长存的，
-// 不能当新的读——版本对不上就整篇重来。
-static const NSInteger ClaudeRecordCacheVersion = 2;
+// v3 改用 requestRef 合并缺少 requestId 的请求，旧缓存只存了行级散列，必须重读日志。
+static const NSInteger ClaudeRecordCacheVersion = 3;
 // 缓存里的保留键：模型名表。键不是路径，清理失效路径时要跳过它。
 static NSString *const ClaudeModelTableKey = @"~models";
 static const uint32_t ClaudeUnknownModel = UINT32_MAX;
@@ -48,8 +47,8 @@ static uint32_t ClaudeModelIndex(NSMutableDictionary *cache, NSString *model) {
     return (uint32_t)names.count;
 }
 
-// 去重键存 64 位散列而不是原字符串：近 7 天约 5.5k 条记录，散列后每条 56 字节（含模型下标）、
-// 常驻约 300KB；64 位空间下这个量级的碰撞概率约 1e-12，可以忽略。用量页另有一份 90 天的
+// 去重键存 64 位散列而不是原字符串：近 7 天约 5.5k 条记录，散列后每条 64 字节（含模型下标）、
+// 常驻约 344KB；64 位空间下这个量级的碰撞概率约 1e-12，可以忽略。用量页另有一份 90 天的
 // 记录缓存（claude-models），大小随天数大致线性增长，同量级下是这份的十几倍。
 static uint64_t ClaudeIdentityHash(NSString *first, NSString *second) {
     uint64_t hash = 1469598103934665603ULL;
@@ -93,12 +92,19 @@ static BOOL ClaudeRecordFromLine(NSData *lineData, ClaudeTokenRecord *record, NS
     NSString *identifier = [message[@"id"] isKindOfClass:NSString.class] ? message[@"id"] : nil;
     NSString *requestIdentifier = [root[@"requestId"] isKindOfClass:NSString.class]
         ? root[@"requestId"] : nil;
-    // 本机实测 3112 行里有 17 行缺 id 或 requestId，回退到行级 uuid 保证仍能去重。
-    NSString *fallback = [root[@"uuid"] isKindOfClass:NSString.class] ? root[@"uuid"] : nil;
+    // 部分服务只写 requestRef。同一请求的不同内容块有各自的 uuid，不能用它们区分请求。
+    NSString *uuid = [root[@"uuid"] isKindOfClass:NSString.class] ? root[@"uuid"] : nil;
     record->timestamp = date.timeIntervalSince1970;
-    record->identity = (identifier && requestIdentifier)
-        ? ClaudeIdentityHash(identifier, requestIdentifier)
-        : ClaudeIdentityHash(fallback, nil);
+    if (identifier.length && requestIdentifier.length) {
+        record->identity = ClaudeIdentityHash(identifier, requestIdentifier);
+    } else if (identifier.length && [root[@"requestRef"] isKindOfClass:NSString.class] &&
+        [root[@"requestRef"] length]) {
+        record->identity = ClaudeIdentityHash(identifier, root[@"requestRef"]);
+        record->legacyIdentity = requestIdentifier
+            ? ClaudeIdentityHash(identifier, requestIdentifier) : ClaudeIdentityHash(uuid, nil);
+    } else {
+        record->identity = ClaudeIdentityHash(uuid, nil);
+    }
     record->input = ClaudeCount(usage, @"input_tokens");
     record->output = ClaudeCount(usage, @"output_tokens");
     record->cacheRead = ClaudeCount(usage, @"cache_read_input_tokens");
@@ -180,7 +186,7 @@ static BOOL RefreshClaudeFile(NSURL *url, NSMutableDictionary *cache, NSDictiona
     if (stat(url.fileSystemRepresentation, &file) || !S_ISREG(file.st_mode)) return NO;
     unsigned long long size = file.st_size;
     unsigned long long offset = [cached[@"offset"] unsignedLongLongValue];
-    // 兼容没有文件身份信息的 v2 缓存。文件轮转或被截短时不沿用旧偏移。
+    // 文件轮转或被截短时不沿用旧偏移。
     BOOL sameFile = !cached[@"inode"] || ([cached[@"inode"] isEqual:@(file.st_ino)] &&
         [cached[@"device"] isEqual:@(file.st_dev)]);
     NSNumber *modified = ClaudeFileMTime(&file);
@@ -242,6 +248,27 @@ NSData *ClaudeRecordsForFile(NSURL *url, NSMutableDictionary *cache, BOOL *incom
         return cached[@"records"];
     }
     return cache[url.path][@"records"];
+}
+
+// 旧归档可能是唯一剩下的历史数据。只在能用现存日志复现旧值时才下调，
+// 复算时仍按旧身份跨文件去重，避免把 fork 副本当成已经清理掉的请求。
+NSArray<NSData *> *ClaudeLegacyRecordSets(NSArray<NSData *> *recordSets) {
+    NSMutableArray *legacy = nil;
+    for (NSUInteger i = 0; i < recordSets.count; i++) {
+        NSData *data = recordSets[i];
+        const ClaudeTokenRecord *records = data.bytes;
+        NSMutableData *copy = nil;
+        for (NSUInteger j = 0; j < data.length / sizeof(ClaudeTokenRecord); j++) {
+            if (!records[j].legacyIdentity) continue;
+            if (!copy) copy = [data mutableCopy];
+            ((ClaudeTokenRecord *)copy.mutableBytes)[j].identity = records[j].legacyIdentity;
+        }
+        if (copy) {
+            if (!legacy) legacy = [recordSets mutableCopy];
+            legacy[i] = copy;
+        }
+    }
+    return legacy;
 }
 
 // 同一次请求会被拆成多行写入（thinking / text / tool_use 各一行），每行都带一份 usage
@@ -366,11 +393,12 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
     NSTimeInterval previousMonthStart = [monthWindows[@"previousMonthStart"] doubleValue];
     NSTimeInterval previousMonthEnd = [monthWindows[@"previousMonthEnd"] doubleValue];
     NSString *previousMonthKey = MonthArchiveKey(previousMonthStart);
+    NSDictionary *previousArchive = self.monthlyArchive[previousMonthKey];
     NSArray<NSDictionary *> *archivedDaily = apiMode &&
-        [self.monthlyArchive[previousMonthKey][@"daily"] isKindOfClass:NSArray.class]
-        ? self.monthlyArchive[previousMonthKey][@"daily"] : nil;
-    // 与 Codex 侧同一套：上月归档好了就只读本月的转录，没归档才放宽一次把归档建出来。
-    BOOL buildsArchive = apiMode && !archivedDaily;
+        [previousArchive[@"daily"] isKindOfClass:NSArray.class] ? previousArchive[@"daily"] : nil;
+    // 上月归档缺失或去重规则升级时才回溯上月。
+    BOOL buildsArchive = apiMode && (!archivedDaily ||
+        [previousArchive[@"recordVersion"] integerValue] < ClaudeRecordCacheVersion);
     NSTimeInterval earliest = buildsArchive ? previousMonthStart
         : (apiMode ? fmin(monthStart, RollingTokenWindowFloor()) : RollingTokenWindowFloor());
     NSArray<NSURL *> *urls = RecentClaudeTranscriptURLs(self.projectsURL, earliest);
@@ -396,7 +424,18 @@ static NSArray<NSDictionary *> *ClaudeDailyTokenSeries(NSArray<NSData *> *record
         ? ClaudeDailyTokenSeries(recordSets, monthStart, monthCurveEnd) : @[];
     if (buildsArchive && !incomplete) {
         NSArray *previousDaily = ClaudeDailyTokenSeries(recordSets, previousMonthStart, monthStart);
+        if (archivedDaily) {
+            // 升级时逐日核对，日志已清理或不完整的日期保留原值。
+            NSArray *legacy = ClaudeLegacyRecordSets(recordSets);
+            NSArray *oldDaily = legacy ? ClaudeDailyTokenSeries(legacy, previousMonthStart, monthStart) : nil;
+            NSMutableArray *repaired = [archivedDaily mutableCopy];
+            for (NSUInteger i = 0; i < MIN(oldDaily.count, archivedDaily.count); i++) {
+                if ([oldDaily[i] isEqual:archivedDaily[i]]) repaired[i] = previousDaily[i];
+            }
+            previousDaily = repaired;
+        }
         self.monthlyArchive[previousMonthKey] = @{ @"daily": previousDaily,
+            @"recordVersion": @(ClaudeRecordCacheVersion),
             @"totals": SummedDailyTokenSeries(previousDaily) };
         archivedDaily = previousDaily;
         PruneMonthlyArchive(self.monthlyArchive);

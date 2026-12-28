@@ -4,7 +4,7 @@
 //
 // 投递路径（均为官方公开机制）：
 //   - 目标是 Codex：正文先进信箱，再用 `codex queue --thread <id> --message <提醒>` 只投一行到信提醒。
-//     空闲时立即唤醒，忙碌时排到当前回合之后；同时只排一条提醒，触发时由 UserPromptSubmit hook 一次带入
+//     空闲时立即唤醒，忙碌时等 Stop 再检查未读；同时只排一条提醒，触发时由 UserPromptSubmit hook 一次带入
 //     全部积压正文，其余消息的提醒用 systemMessage 显示（不进模型上下文）。正文已被 check_inbox 等读走时，
 //     hook 用 continue:false 停掉这一轮，不调用模型。
 //     发给已关闭会话的消息会被 Codex 持久化并在 resume 时自动执行，所以投递前必须确认目标在线。
@@ -39,6 +39,7 @@ NSString *CCBridgeNoticePrefix(void);
 NSString *CCBridgeNoticeLine(NSDictionary *message);
 NSString *CCBridgeWakeMessageID(id prompt);
 NSDictionary *CCBridgeDispatchCodexHead(NSString *session);
+void CCBridgeRetryCodexWake(NSString *session);
 NSString *CCBridgeSentLine(NSDictionary *message);
 
 // 返回 @{receipt} 或 @{error}。summary 可为 nil，缺省取正文开头。

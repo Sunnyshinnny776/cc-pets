@@ -87,7 +87,7 @@ if [[ $# -eq 0 ]]; then
   if [[ -d "${INSTALLED_APP}" ]]; then
     PET_APP="${INSTALLED_APP}"
   fi
-  # 桌宠是常驻进程，会一直带着这里的环境。CLAUDE_CONFIG_DIR 是会话级的（claude-nw
+  # 桌宠是常驻进程，会一直带着这里的环境。CLAUDE_CONFIG_DIR 是会话级的（claude-example
   # 之类的别名会设它），泄漏过去会让桌宠永久只统计"第一个拉起它的账号"。
   env -u CLAUDE_CONFIG_DIR open -g "${PET_APP}"
   exit 0

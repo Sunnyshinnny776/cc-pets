@@ -78,6 +78,8 @@
     [self.speechPanel orderOut:nil];
     [self.statusPanel orderOut:nil];
     [CCPetsGlassMenu dismiss];
+    // 先收子窗口再藏桌宠，不留下脱离父窗口的小信使。
+    [self.courier cancel];
     [self.panel orderOut:nil];
     // 看不见的宠物不必逐帧动画，和屏幕睡眠走同一个开关。
     [self.petView setAnimationSuspended:YES];

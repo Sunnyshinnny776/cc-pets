@@ -13,5 +13,6 @@ NSArray<NSString *> *CCPetsRemoveAntigravityBridge(NSDictionary *profile, BOOL u
 // Wrap or restore the terminal title command in this native CLI profile only.
 void CCPetsConfigureAntigravityBridgeTitle(NSDictionary *profile, BOOL enabled);
 // Desktop Sidecars are scoped to the default Gemini root. Custom CLI Homes are ignored.
+BOOL CCPetsAntigravityAppAvailable(NSDictionary *profile);
 NSArray<NSString *> *CCPetsConfigureAntigravityAppSidecar(NSDictionary *profile, BOOL enabled);
 BOOL CCPetsAntigravityAppSidecarInstalled(NSDictionary *profile);

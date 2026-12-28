@@ -326,7 +326,7 @@ static NSDictionary *RunCodexQueue(NSDictionary *target, NSString *text) {
             detail = status == CCPetsRunTimedOut ? @"timed out"
                 : (status == CCPetsRunLaunchFailed ? @"spawn failed" : [NSString stringWithFormat:@"exit code %d", status]);
         }
-        return @{@"ok": @NO, @"reason": LF(L(@"codex queue failed: {message}"), @{@"message": detail})};
+        return @{@"ok": @NO, @"timedOut": @(status == CCPetsRunTimedOut), @"reason": LF(L(@"codex queue failed: {message}"), @{@"message": detail})};
     }
     NSTextCheckingResult *queued = FirstMatch(@"Queued message (\\S+) for thread", output);
     return @{@"ok": @YES, @"ref": queued ? [output substringWithRange:[queued rangeAtIndex:1]] : NSNull.null};
@@ -344,23 +344,70 @@ static NSDictionary *PutInInbox(NSDictionary *message, NSDictionary *receiptPatc
     return CCBridgeReadReceipt(message[@"id"]);
 }
 
-NSDictionary *CCBridgeDispatchCodexHead(NSString *session) {
-    NSDictionary *target = CCBridgeReadSession(session);
-    if (![target[@"provider"] isEqual:@"Codex"]) return nil;
+static NSDictionary *DispatchCodexHead(NSString *session, BOOL *retry) {
     double timeout = CCPetsEnvironmentValue(@"CC_BRIDGE_QUEUE_TIMEOUT_SECONDS").doubleValue;
-    NSDictionary *head = CCBridgeReserveWakeHead(session, MAX(timeout, 30) + 10, CCBridgeNoticeLine);
+    NSDictionary *head = CCBridgeReserveCodexWake(session, MAX(timeout, 30) + 10, CCBridgeNoticeLine, retry);
     if (!head) return nil;
-    target = CCBridgeReadSession(session);
+    // 锁外执行 queue。用户可能刚提交新输入，不能再用发送前读到的会话状态。
+    NSDictionary *target = CCBridgeReadSession(session);
     if (!CCBridgeEnabled() || !CCBridgeSessionLive(target))
-        return CCBridgeUpdateReceipt(head[@"id"], @{@"status": @"undeliverable", @"reason": L(@"the target session is offline")});
+        return CCBridgeFinishCodexWake(head, @{@"status": @"undeliverable", @"reason": L(@"the target session is offline")});
     if (![CCBridgeOptions()[@"wake"] boolValue])
-        return CCBridgeUpdateReceipt(head[@"id"], @{@"noticeUntil": @0, @"noWake": @YES});
+        return CCBridgeFinishCodexWake(head, @{@"noticeUntil": @0, @"noWake": @YES});
+    if ([target[@"status"] isEqual:@"busy"] && ![target[@"updatedAt"] isEqual:head[@"busySince"]]) {
+        *retry = YES;
+        return CCBridgeFinishCodexWake(head, @{@"noticeUntil": @0});
+    }
+    if (!CCBridgePendingCount(session)) return CCBridgeFinishCodexWake(head, @{@"noticeUntil": @0});
     NSDictionary *result = RunCodexQueue(target, head[@"wakeLine"]);
+    *retry = ![result[@"ok"] boolValue];
+    // 超时不代表宿主没有接收。在原租约到期前不再排第二条提醒。
+    if ([result[@"timedOut"] boolValue]) return CCBridgeFinishCodexWake(head, @{@"reason": result[@"reason"]});
     NSDictionary *patch = [result[@"ok"] boolValue]
         ? @{@"noticeAccepted": @YES, @"noticeUntil": @0, @"reason": @"",
             @"transport": @{@"kind": @"codex-queue-notice", @"ref": result[@"ref"]}}
         : @{@"noticeUntil": @0, @"reason": result[@"reason"]};
-    return CCBridgeUpdateReceipt(head[@"id"], patch);
+    return CCBridgeFinishCodexWake(head, patch);
+}
+
+NSDictionary *CCBridgeDispatchCodexHead(NSString *session) {
+    BOOL retry = NO;
+    NSDictionary *receipt = DispatchCodexHead(session, &retry);
+    if (!retry) return receipt;
+    // 连续来信复用已有等待者。新进程启动时还会再抢一次锁，处理并发启动。
+    NSString *probe = CCBridgeAcquireLock([@"retry-codex-" stringByAppendingString:session]);
+    if (!probe) return receipt;
+    CCBridgeReleaseLock(probe);
+#ifdef CC_PETS_REMOTE_PARENT_REQUIREMENT
+    // 远程助手没有 bridge 子命令，在长驻的连接进程里异步复查。
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @try { CCBridgeRetryCodexWake(session); } @catch (NSException *exception) {}
+    });
+#else
+    CCPetsSpawnDetached(CCPetsExecutablePath(), @[@"bridge", @"retry-codex-wake", session]);
+#endif
+    return receipt;
+}
+
+// Stop 走即时调度，独立于这里的兜底。每个会话最多一个等待者，空箱或下线后退出。
+void CCBridgeRetryCodexWake(NSString *session) {
+    if (!CCBridgeSafeSessionId(session)) return;
+    NSString *lock = CCBridgeAcquireLock([@"retry-codex-" stringByAppendingString:session]);
+    if (!lock) return;
+    @try {
+        NSUInteger failures = 0;
+        for (unsigned delay = 2; ; delay = MIN(delay * 2, 30U)) {
+            sleep(delay);
+            @autoreleasepool {
+                if (!CCBridgePendingCount(session) || !CCBridgeEnabled() || ![CCBridgeOptions()[@"wake"] boolValue]) return;
+                BOOL retry = NO;
+                NSDictionary *receipt = DispatchCodexHead(session, &retry);
+                if (!retry || (receipt[@"reason"] && ++failures >= 3)) return;
+            }
+        }
+    } @finally {
+        CCBridgeReleaseLock(lock);
+    }
 }
 
 static NSDictionary *Deliver(NSDictionary *message, NSDictionary *target) {

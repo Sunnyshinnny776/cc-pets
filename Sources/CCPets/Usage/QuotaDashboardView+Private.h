@@ -32,6 +32,8 @@ static inline CGFloat QuotaCardHeightForProviderCount(NSUInteger count) {
 @interface QuotaDashboardView ()
 @property NSTimeInterval lastCardDrawAt;
 @property(copy) NSString *displayedAge;
+@property(copy) NSArray<NSDictionary *> *displayedMetrics;
+@property(copy) NSDictionary<NSDictionary *, NSAttributedString *> *metricIcons;
 @property NSMutableDictionary<NSString *, NSString *> *selectedProfileIDs;
 @property(copy) NSString *activeCarouselProvider;
 @property NSTimeInterval lastCarouselSwitchAt;
@@ -86,6 +88,7 @@ static inline CGFloat QuotaCardHeightForProviderCount(NSUInteger count) {
 - (NSColor *)accentColor;
 - (NSColor *)colorForProvider:(NSString *)name;
 - (NSColor *)agentStatusColor;
+- (NSArray<NSDictionary *> *)systemMetrics;
 - (void)drawSystemMetricsEndingAtX:(CGFloat)rightEdge y:(CGFloat)y;
 - (NSString *)formattedTokenSplitForUsage:(NSDictionary *)usage key:(NSString *)key
     wantsOutput:(BOOL)wantsOutput;

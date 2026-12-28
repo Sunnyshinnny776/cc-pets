@@ -401,6 +401,10 @@ static BOOL IsAntigravityAppProfile(NSDictionary *profile) {
     return [profile[@"provider"] isEqual:CCPetsProfileProviderAntigravity] && CCPetsProfileIsOfficialDefault(profile);
 }
 
+BOOL CCPetsAntigravityAppAvailable(NSDictionary *profile) {
+    return IsAntigravityAppProfile(profile) && CCPetsDirectoryExists(ProfileFile(profile, @"antigravity"));
+}
+
 static NSString *AppSidecarManifestPath(NSDictionary *profile) {
     return ProfileFile(profile, [NSString stringWithFormat:@"config/sidecars/%@/sidecar.json", AppSidecarName]);
 }
@@ -504,8 +508,6 @@ NSArray<NSString *> *CCPetsConfigureAntigravityAppSidecar(NSDictionary *profile,
             id existing = entries[AppSidecarName];
             CCPetsJSONObject *entry = Object(existing);
             if ([entry[@"enabled"] isEqual:@YES]) return NO;
-            if ([entry[@"enabled"] isEqual:@NO] && [CCBridgeOptions()[@"antigravityApp"] boolValue])
-                return NO; // Preserve a user's disabled Sidecar on an ordinary refresh.
             entries = entries ?: [CCPetsJSONObject new];
             entry = entry ?: [CCPetsJSONObject new];
             entry[@"enabled"] = @YES;

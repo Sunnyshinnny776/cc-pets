@@ -7,6 +7,27 @@ truth for the version.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-28
+
+### New features
+
+- **Message courier.** A miniature ByteMochi delivers one letter per CC Bridge message. The unread badge appears when the first letter lands. Messages that arrive before the toss share a courier. Later messages get another courier. With the status card hidden, letters go to the pet. Turn off the animation under **Bridge → Bridge Settings → Pet alerts → Courier animation**.
+- **Antigravity App.** Turning on CC Bridge automatically configures the Sidecar for an initialized App.
+- **Session nicknames.** Local online sessions get distinct animal names across clients, accounts and projects. Existing sessions keep their refs.
+
+### Bug fixes
+
+- Restored terminal tab nicknames and status card jumps for Codex 0.180.
+- Combined wake notifications for busy Codex sessions and added retries for stalled deliveries.
+- Fixed duplicate Claude usage counts when a request lacks `requestId`.
+- Fixed duplicate daily Codex usage counts after a time zone change.
+
+### Performance improvements
+
+- Pets pause gaze tracking while working, keep responding to hover and resume tracking when idle.
+- Large 8×9 sprite sheets now use a per-frame cache with a memory budget based on pixel dimensions.
+- The quota panel reuses its drawing context and icons, redrawing the metrics row only when values or colors change.
+
 ## [2.6.0] - 2026-12-20
 
 ### New features

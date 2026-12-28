@@ -3,9 +3,6 @@ name: CI
 # 这个项目必须在 macOS 上构建（clang + Cocoa/QuartzCore/UserNotifications），
 # 所以只有提供 macOS runner 的 CI 才能真正跑起来。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 jobs:

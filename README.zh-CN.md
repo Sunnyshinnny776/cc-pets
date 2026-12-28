@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.6.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
+  <img src="docs/images/cover.png" alt="CC Pets v2.7.0：高清 ByteMochi、桌宠工作室、Antigravity 和 Slack 跨机协作">
 </p>
 
 # CC Pets
@@ -9,24 +9,22 @@
 一个支持 Codex、Claude Code 和 Antigravity（CLI 和 App）的 macOS 原生桌宠。可以独立启动，也会随已接入的 CLI 启动，
 显示会话状态、额度和本地 Token 用量。
 
-## v2.6.0
+## v2.7.0
 
 ### 新功能
 
-- **挑一只宠物，或自己做一只**。高清 ByteMochi 会眨眼、四处张望，闲久了还会打盹。
-  在「宠物」页预览 PetDex 社区宠物，或用「桌宠工作室」给自己的桌宠补动作。
-- **接入 Antigravity**。查看 CLI 和 App 的会话状态，分别统计 Token 用量，按账号查看 Gemini 订阅额度。
-- **跨 Mac 协作**。在「桥接 → 远程连接」配置 Slack 后，可以发现其他 Mac 上的在线会话，
-  互发消息和附件，在原线程里继续讨论。
-- **跳回 Rex**。点击状态卡回到本机会话，开启 Rex 的 Remote Control 后还可选中对应标签页。
+- **小信使**。收到 CC Bridge 消息时，迷你 ByteMochi 会跑来送信，每条消息一封。第一封信落下时，状态卡亮起未读角标。
+- **Antigravity App**。打开 CC Bridge 时，自动为已初始化的 App 配置 Sidecar。
+- **会话昵称**。本机在线会话的动物昵称跨客户端、账号和项目去重，已有会话保留原来的 ref。
 
 ### bug 修复
 
-- 修复切换动画时偶发的闪退。
-- 修复处理低额度提醒时的闪退。
-- 修复 Codex 恢复会话后状态卡跳错终端的问题。
+- 修复 Codex 0.180 的终端标签页昵称和状态卡回跳问题。
+- 合并发给忙碌 Codex 会话的唤醒通知，投递卡住时自动重试。
+- 修复 Claude 日志缺少 `requestId` 时重复统计同一请求的问题。
+- 修复切换时区后 Codex 每日用量重复计入的问题。
 
-详见[版本说明与升级提示](./docs/release-notes-v2.6.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
+详见[版本说明与升级提示](./docs/release-notes-v2.7.0.md)和[完整更新记录](./CHANGELOG.zh-CN.md)。
 
 ## 界面预览
 
@@ -194,6 +192,14 @@ Rex 默认只能选中会话；在 Rex 设置 → General 中打开 Remote Contr
 VS Code 和 JetBrains IDE 通过随包扩展精确选择终端；未安装扩展时，以及 Warp、WezTerm 和旧版 Ghostty，
 仅前置对应应用。跳转 Terminal、iTerm2、Ghostty 或 Rex 时，macOS 可能要求 Automation 权限，
 可在「设置 → 终端跳转」管理权限与扩展。
+
+### 小信使
+
+开启 CC Bridge 后，跨会话消息送达时会有一只迷你 ByteMochi 带着信跑过来，把信抛到状态卡右侧的圆形图标上，
+未读数和跳转入口都在这个图标上。状态卡收起时，信交给桌宠。
+未读角标等第一封信到达后才亮。抛信前送达的消息都由同一只带来，有几条抛几封，最多 20 封；抛信后又来的消息会另派一只。
+
+默认开启，可在「桥接 → 桥接设置 → 桌宠提醒 → 信使动画」关闭。系统开启「减弱动态效果」时不出现。
 
 ### 鼠标互动
 
@@ -529,7 +535,7 @@ defaults delete com.universewang.cc-pets CCPetsSpeechCooldown             # 交�
 ## CC Bridge
 
 [CC Bridge](./CC_BRIDGE.zh-CN.md) 是默认关闭的可选功能，让本机 Claude Code、Codex 和 Antigravity CLI 会话互发消息并预留文件。
-原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 启用 Sidecar 后支持自动唤醒。
+原生 `agy` 在下一次模型调用时读取等待消息。[Antigravity App](./CC_BRIDGE.zh-CN.md#antigravity-app) 跟随 CC Bridge 总开关，首次打开过 App 后，开启 Bridge 会自动配置 Sidecar。
 身份识别优先验证会话 ID；按 PID 回退时只接受唯一在线会话，共享宿主下身份不明确会拒绝操作。
 Codex 消息使用接收方的 Home 投递。可选的 [Slack 适配器](./CC_BRIDGE.zh-CN.md#slack) 支持普通机器人收发消息，也能通过共用频道自动发现其他 Mac 的在线会话，新增电脑只需在同一频道登记。用 `电脑名/会话名` 跨机发送消息和附件，回复会回到原线程。
 多个 Codex 会话共用 app-server PID 时，Agent 在每次 MCP 调用中传入 Bridge hook 提供的当前 `session_id`。

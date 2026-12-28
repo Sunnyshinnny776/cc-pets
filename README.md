@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="CC Pets v2.6.0 with HD ByteMochi, Pet Studio, Antigravity and Slack messaging across Macs">
+  <img src="docs/images/cover.png" alt="CC Pets v2.7.0 with HD ByteMochi, Pet Studio, Antigravity and Slack messaging across Macs">
 </p>
 
 # CC Pets
@@ -11,25 +11,22 @@ directly or start a supported CLI to see session activity, quota, and local toke
 
 > The app and CLI are available in English and Simplified Chinese (see [Language](#language)).
 
-## v2.6.0
+## v2.7.0
 
 ### New features
 
-- **Find a pet or make your own.** HD ByteMochi blinks, looks around and naps after a few quiet minutes.
-  Preview PetDex community pets on the Pet page or add a gesture to your own pet in Pet Studio.
-- **Track Antigravity sessions.** Check CLI and App activity, filter token usage by client
-  and see Gemini subscription quota for each account.
-- **Work across Macs.** Connect Slack under Bridge → Remote Connections to discover online
-  sessions on other Macs, exchange messages and files, and keep replies in the same thread.
-- **Return to Rex.** Click a status card to focus the local session. Enable Remote Control in Rex to select the tab as well.
+- **Message courier.** A miniature ByteMochi delivers one letter per CC Bridge message. The unread badge appears when the first letter lands.
+- **Antigravity App.** Turning on CC Bridge automatically configures the Sidecar for an initialized App.
+- **Session nicknames.** Local online sessions get distinct animal names across clients, accounts and projects. Existing sessions keep their refs.
 
 ### Bug fixes
 
-- Fixed an intermittent crash when switching animations.
-- Fixed a crash when processing low-quota alerts.
-- Fixed status cards jumping to the wrong terminal after resuming a Codex session.
+- Restored terminal tab nicknames and status card jumps for Codex 0.180.
+- Combined wake notifications for busy Codex sessions and added retries for stalled deliveries.
+- Fixed duplicate Claude usage counts when a request lacks `requestId`.
+- Fixed duplicate daily Codex usage counts after a time zone change.
 
-See the [release notes and upgrade tips](./docs/release-notes-v2.6.0.md) and [full changelog](./CHANGELOG.md).
+See the [release notes and upgrade tips](./docs/release-notes-v2.7.0.md) and [full changelog](./CHANGELOG.md).
 
 ## Screenshots
 
@@ -220,7 +217,7 @@ configuration, not just its running process. Original CLI binaries and desktop c
 [CC Bridge](./CC_BRIDGE.md) is optional and off by default. It lets local Claude Code,
 Codex, and Antigravity CLI sessions exchange messages and reserve files. Antigravity's native
 `agy` interface reads messages on its next model invocation. [Antigravity App](./CC_BRIDGE.md#antigravity-app)
-supports automatic wake-up when its Sidecar is enabled. Session IDs are validated;
+shares the CC Bridge switch. Bridge sets up the Sidecar automatically for an initialized App. Session IDs are validated;
 PID fallback is accepted only for a unique live session. Ambiguous shared-host identities
 are rejected rather than guessed. Codex delivery uses the recipient's Home.
 The optional [Slack adapter](./CC_BRIDGE.md#slack) supports Slack bots and discovers online sessions from Macs registered in a shared Slack channel. Use `computer/session` to send messages and attachments. Replies stay in the original thread.
@@ -417,6 +414,16 @@ The Main menu window is created when you open it and released when you close it;
 do not run background tasks while closed. The Dock icon and application menus appear only
 while the window is open; clicking the Dock icon brings a minimized window back. The optional
 menu bar status icon follows Settings → Show In independently of this window.
+
+### Message courier
+
+With CC Bridge on, a mini ByteMochi runs in when a cross-session message arrives and tosses a letter to the round icon
+on the status card, where the unread count and terminal links live. When the card is hidden, your pet gets the
+letter.
+The unread badge lights up when the first letter lands.
+Messages that arrive before the toss share one courier, one letter each, up to 20. Later ones get another courier.
+
+It is on by default and can be turned off under **Bridge → Bridge Settings → Pet alerts → Courier animation**. It does not appear with Reduce Motion on.
 
 ### Menu bar
 
