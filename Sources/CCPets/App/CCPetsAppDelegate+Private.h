@@ -22,6 +22,7 @@
 #import "CCPetsProfiles.h"
 #import "MenuToggleSwitch.h"
 #import "CCPetsStatusItem.h"
+#import "CCPetsCourier.h"
 #import <UserNotifications/UserNotifications.h>
 #import <signal.h>
 #import <sys/stat.h>
@@ -49,6 +50,8 @@ static const CGFloat PetUpdateBadgeSize = 24.0;
 // 文件事件不可用时走原维护时钟，正常情况下每 30 秒重新核对一次。
 static const NSTimeInterval StateReconcileInterval = 30.0;
 static const NSTimeInterval BridgeRecentWindow = 30 * 60;
+// 有信使时，消息在信箱里停留超过这么久才算积压。
+static const NSTimeInterval BridgePendingGrace = 3;
 static const NSUInteger BridgeMenuDeliveryLimit = 5;
 static const unsigned long long UpdateLogSizeLimit = 1024 * 1024;
 static NSString *const CCPetsRepositorySlug = @"Sunnyshinnny776/cc-pets";
@@ -287,6 +290,13 @@ static inline void PetResizeBubblePanel(NSPanel *panel, NSSize logicalSize) {
 - (void)focusBridgeSession:(NSMenuItem *)sender;
 - (void)addBridgeItemsToMenu:(NSMenu *)menu deliveries:(NSArray<NSDictionary *> *)deliveries
     pending:(NSDictionary<NSString *, NSNumber *> *)pending;
+@end
+
+// 跨会话消息的小信使。
+@interface AppDelegate (Courier)
+- (BOOL)courierAvailable;
+- (void)deliverMessengerLetters:(NSArray<NSDictionary *> *)deliveries landed:(dispatch_block_t)landed;
+- (void)toggleBridgeCourier:(NSButton *)sender;
 @end
 
 // 显示位置：桌宠窗口与菜单栏图标的显隐。「仅菜单栏」时桌宠和它的浮层（状态卡、气泡、

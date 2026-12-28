@@ -9,6 +9,7 @@ truth for the version.
 
 - Antigravity App follows the CC Bridge switch. Bridge configures the Sidecar automatically for an initialized App.
 - Generated animal nicknames are unique across local online sessions, including different clients, accounts and projects. Existing sessions retain their refs.
+- **Message courier.** When CC Bridge messages arrive, ByteMochi runs in and tosses one letter per message to the status card. Messages that arrive after the toss get another courier. Turn it off under **Bridge → Bridge Settings → Pet alerts → Courier animation**.
 
 ## [2.6.0] - 2026-12-20
 
